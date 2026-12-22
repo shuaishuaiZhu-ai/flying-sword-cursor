@@ -1,0 +1,12 @@
+# User-specific Windows cursor backup (contains local user paths)
+original_cursors_backup.json
+
+# Legacy v1 root cursor files & old generator
+cursors/flying_sword*
+src/generate_cursors.py
+
+# Python bytecode & temp files
+src/__pycache__/
+*.pyc
+*.log
+*.tmp
