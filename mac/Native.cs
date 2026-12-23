@@ -176,13 +176,24 @@ namespace FlyingSwordTrail
             catch (EntryPointNotFoundException) { } // the pointer then stays visible on top of the sword
         }
 
+        private static bool _cursorVisibleApiMissing;
+
         /// <summary>Other apps and the Dock can bring the pointer back. Hides it again.</summary>
         public static void KeepPointerHidden()
         {
-            if (!_hidden || !Mac.CGCursorIsVisible()) return;
-            // Hide calls are counted. Show first, so that one show is always enough to undo them.
-            HidePointer(false);
-            HidePointer(true);
+            if (!_hidden || _cursorVisibleApiMissing) return;
+            try
+            {
+                if (!Mac.CGCursorIsVisible()) return;
+                // Hide calls are counted. Show first, so that one show is always enough to undo them.
+                HidePointer(false);
+                HidePointer(true);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                _cursorVisibleApiMissing = true;
+            }
+            catch { }
         }
     }
 

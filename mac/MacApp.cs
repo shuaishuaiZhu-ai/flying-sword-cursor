@@ -194,7 +194,10 @@ namespace FlyingSwordTrail
         private SwordTrailEngine _engine;
         private SwordPointer _pointer;
         private TrayIcon _tray;
-        private DispatcherTimer _poll;
+        private System.Threading.Timer _poll;
+        private int _pollQueued;
+        private int _pollIntervalMs = 15;
+        private bool _shuttingDown;
         private bool _renderLoopActive;
         private bool _rafPending;
         private bool _rafStalled;
@@ -211,7 +214,8 @@ namespace FlyingSwordTrail
             {
                 _life.Exit += delegate
                 {
-                    if (_poll != null) _poll.Stop();
+                    _shuttingDown = true;
+                    if (_poll != null) { _poll.Dispose(); _poll = null; }
                     Desktop.HidePointer(false);
                     Desktop.PreventAppNap(false);
                     TrayIcon.SetIcons(this, null);
@@ -227,11 +231,18 @@ namespace FlyingSwordTrail
             try { SetupMenu(); }
             catch (Exception ex) { Console.Error.WriteLine("SetupMenu failed: " + ex); }
 
-            // Drives idle mouse polling and acts as a watchdog if RequestAnimationFrame stalls on macOS.
-            _poll = new DispatcherTimer(DispatcherPriority.Normal);
-            _poll.Interval = TimeSpan.FromMilliseconds(15);
-            _poll.Tick += delegate { OnPoll(); };
-            _poll.Start();
+            // Background timer posts coalesced ticks onto the UI thread so polling never dies from
+            // DispatcherTimer re-arm quirks or NSRunLoop throttling on LSUIElement background apps.
+            _poll = new System.Threading.Timer(delegate
+            {
+                if (_shuttingDown) return;
+                if (System.Threading.Interlocked.CompareExchange(ref _pollQueued, 1, 0) != 0) return;
+                Dispatcher.UIThread.Post(delegate
+                {
+                    System.Threading.Interlocked.Exchange(ref _pollQueued, 0);
+                    if (!_shuttingDown) OnPoll();
+                }, DispatcherPriority.Normal);
+            }, null, _pollIntervalMs, _pollIntervalMs);
             base.OnFrameworkInitializationCompleted();
         }
 
@@ -274,29 +285,33 @@ namespace FlyingSwordTrail
         private void OnPoll()
         {
             double now = Now;
-            if (now - _lastPointerCheck > 0.5) { _lastPointerCheck = now; Desktop.KeepPointerHidden(); }
-
-            if (_renderLoopActive)
+            try
             {
-                if (_rafStalled || now - _lastFrameTime >= 0.045)
+                if (now - _lastPointerCheck > 0.5) { _lastPointerCheck = now; Desktop.KeepPointerHidden(); }
+
+                if (_renderLoopActive)
                 {
-                    _rafStalled = true;
-                    StepAndRender(now, !_rafPending);
+                    if (_rafStalled || now - _lastFrameTime >= 0.045)
+                    {
+                        _rafStalled = true;
+                        StepAndRender(now, !_rafPending);
+                    }
+                }
+                else if (ReadMouse(now) || _engine.HasActiveContent)
+                {
+                    WakeRenderLoop(now);
                 }
             }
-            else if (ReadMouse(now) || _engine.HasActiveContent)
+            catch (Exception ex)
             {
-                WakeRenderLoop(now);
+                Console.Error.WriteLine("OnPoll error: " + ex);
             }
 
-            TimeSpan target = (IsResting(now) && !_renderLoopActive && !_engine.HasActiveContent)
-                ? TimeSpan.FromMilliseconds(50)
-                : TimeSpan.FromMilliseconds(15);
-            if (_poll.Interval != target)
+            int targetMs = (IsResting(now) && !_renderLoopActive && !_engine.HasActiveContent) ? 50 : 15;
+            if (_poll != null && _pollIntervalMs != targetMs)
             {
-                _poll.Stop();
-                _poll.Interval = target;
-                _poll.Start();
+                _pollIntervalMs = targetMs;
+                try { _poll.Change(targetMs, targetMs); } catch { }
             }
         }
 
