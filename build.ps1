@@ -8,12 +8,12 @@ $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $wpf = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
 
 if (-not $SkipCursors) {
-    Write-Host "[1/3] Generating 5 legendary flying sword cursor suites (Python + Pillow)..."
+    Write-Host "[1/3] Generating 5 legendary flying sword cursor suites (Python + Pillow + numpy)..."
     python "$proj\src\generate_swords.py"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "[2/3] Generating 160x640 crystalline Qingzhu Fengyun blade sprites..."
-    python "$proj\src\generate_array_blades.py"
+    Write-Host "[2/3] Rendering 3D sword views, array discs and petals..."
+    python "$proj\src\generate_array_assets.py"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

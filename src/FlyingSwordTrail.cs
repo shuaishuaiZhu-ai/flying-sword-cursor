@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Media3D;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
@@ -30,7 +31,7 @@ namespace FlyingSwordTrail
 
     public enum ArrayFormation
     {
-        BaguaTiangang = 0, // 八卦天罡剑阵 (Current equipped sword, 26 swords + Bagua & Taiji)
+        BaguaTiangang = 0, // 八卦天罡剑阵 (Current equipped sword, 28 swords + Bagua & Taiji)
         FiveElements = 1,  // 五行圣剑大阵 (All 5 legendary swords together + Pentagram!)
         HeavenCrown = 2    // 万剑降临 · 剑域天幕 (30 giant swords in majestic celestial crown!)
     }
@@ -333,46 +334,539 @@ namespace FlyingSwordTrail
     }
 
     /// <summary>
-    /// Epic Screen-Wide Xianxia Sword Array VFX Renderer (霸气高精剑阵):
-    ///   1. BaguaTiangang (八卦天罡剑阵): Intricate 72-tick bronze/jade celestial astrolabe, 8 framed Bagua
-    ///      plaques, double-bezel octagram, sculpted filled Taiji Yin-Yang core, 26 orbiting/sentinel swords!
-    ///   2. FiveElements (五行圣剑大阵): 10-petal glowing Celestial Lotus Crown, fractal dual pentagrams,
-    ///      5 bespoke elemental medallion crests (Wood/Fire/Thunder/Ice/Gold), 25 all-5-element legendary swords!
-    ///   3. HeavenCrown (万剑降临 · 72剑诛仙大阵): COMPLETELY UNIQUE sky-opening Celestial Sword Gate &
-    ///      12-point Lock-On Seal + EXACTLY 72 HIGH-RES FLYING SWORDS (36 outer dome + 24 mid converging
-    ///      phalanx + 12 inner phantom vortex) with staggered domino summoning & 72-comet volley finale!
+    /// Frozen render resources shared between frames. UI thread only.
+    /// </summary>
+    internal static class FxCache
+    {
+        private static readonly Dictionary<int, SolidColorBrush> _solid = new Dictionary<int, SolidColorBrush>();
+        private static readonly Dictionary<Tuple<BitmapSource, int, int>, ImageBrush[]> _images = new Dictionary<Tuple<BitmapSource, int, int>, ImageBrush[]>();
+
+        // Size is bounded: a few theme colors x 256 alpha levels.
+        public static SolidColorBrush Solid(Color c)
+        {
+            int key = (c.A << 24) | (c.R << 16) | (c.G << 8) | c.B;
+            SolidColorBrush b;
+            if (!_solid.TryGetValue(key, out b))
+            {
+                b = new SolidColorBrush(c);
+                b.Freeze();
+                _solid[key] = b;
+            }
+            return b;
+        }
+
+        /// <summary>
+        /// Draws an upright bitmap with opacity. The opacity lives in the brush.
+        /// Do not use PushOpacity here: it allocates one offscreen layer per sword and dominated the frame time.
+        /// nominalW/nominalH: resting size in device pixels, used to pick the prescaled bitmap.
+        /// </summary>
+        public static void DrawImage(DrawingContext dc, BitmapSource bmp, Rect rect, double opacity, double nominalW, double nominalH)
+        {
+            // 1.5x keeps rotated edges sharp. Never upscale the source.
+            double k = Math.Min(1.5, bmp.PixelWidth / Math.Max(1.0, nominalW));
+            Tuple<BitmapSource, int, int> key = Tuple.Create(bmp, Math.Max(1, (int)Math.Ceiling(nominalW * k)), Math.Max(1, (int)Math.Ceiling(nominalH * k)));
+            ImageBrush[] levels;
+            if (!_images.TryGetValue(key, out levels))
+            {
+                levels = new ImageBrush[256];
+                _images[key] = levels;
+            }
+            int a = (int)Math.Round(Math.Max(0.0, Math.Min(1.0, opacity)) * 255.0);
+            if (levels[a] == null)
+            {
+                if (levels[255] == null)
+                {
+                    // Small reductions look the same without a resampled copy, and making one costs a visible hitch.
+                    bool shrink = key.Item3 < bmp.PixelHeight * 0.75;
+                    levels[255] = new ImageBrush(shrink ? Prescale(bmp, key.Item2, key.Item3) : bmp);
+                    levels[255].Freeze();
+                }
+                if (a < 255)
+                {
+                    levels[a] = new ImageBrush(levels[255].ImageSource);
+                    levels[a].Opacity = a / 255.0;
+                    levels[a].Freeze();
+                }
+            }
+            dc.DrawRectangle(levels[a], null, rect);
+        }
+
+        // Bilinear sampling skips texels below 50% size and makes the blades shimmer. Resample once in high quality.
+        private static BitmapSource Prescale(BitmapSource bmp, int w, int h)
+        {
+            DrawingVisual dv = new DrawingVisual();
+            RenderOptions.SetBitmapScalingMode(dv, BitmapScalingMode.HighQuality);
+            using (DrawingContext dc = dv.RenderOpen()) dc.DrawImage(bmp, new Rect(0, 0, w, h));
+            RenderTargetBitmap rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            rtb.Freeze();
+            return rtb;
+        }
+    }
+
+    /// <summary>
+    /// Images for the sword arrays. Only the selected formation and theme are loaded.
+    /// Loading takes long enough to swallow the opening animation, so WarmUp does it in the background.
+    /// All images are frozen and can be used from any thread.
+    /// </summary>
+    public class ArrayAssets
+    {
+        // Must match ROLL_FRAMES, LEVELS, HALF_WIDTH, PETAL_FRAMES, BOLT_ROWS and DISC_FILL in generate_array_assets.py.
+        public const int RollFrames = 16;
+        private static readonly int[] SwordLevels = { 720, 540, 400, 300, 220, 160 }; // heights of the size copies of a sword
+        public const double SwordHalfWidth = 0.105; // in sword lengths
+        public const int PetalFrames = 8;
+        public const int BoltRows = 8;
+        public const double DiscFill = 0.94;
+
+        private readonly string _baseDir;
+        private readonly object _sync = new object();
+        private readonly Dictionary<string, BitmapSource[]> _swords = new Dictionary<string, BitmapSource[]>();
+        private readonly Dictionary<string, BitmapSource[]> _tiles = new Dictionary<string, BitmapSource[]>();
+        private readonly Dictionary<string, BitmapSource> _tinted = new Dictionary<string, BitmapSource>();
+
+        public ArrayAssets(string baseDir) { _baseDir = baseDir; }
+
+        public void WarmUp(ArrayFormation formation, SwordTheme theme)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Color gold = SwordArrayEffect.GoldFor(formation, theme), prim = theme.RunePrimary;
+                bool lotus = formation == ArrayFormation.HeavenCrown;
+                GroundDisc(formation, true, theme);
+                if (!lotus) GroundDisc(formation, false, theme);
+                SwordArrayEffect.Clouds(this, theme);
+                Seal(formation, theme);
+                Bolts(lotus ? gold : prim);
+                Tinted("mist", prim, prim);
+                Tinted("shock", prim, prim);
+                Tinted("shock", gold, gold);
+                foreach (string name in new string[] { "rays", "core", "streak", "spark" })
+                {
+                    Tinted(name, prim, SwordArrayEffect.White);
+                    Tinted(name, gold, SwordArrayEffect.White);
+                }
+                if (lotus)
+                {
+                    Petals();
+                    Tinted("mist", gold, gold);
+                    Tinted("dageng_arcs", prim, SwordArrayEffect.White);
+                    Tinted("needle", gold, gold);
+                }
+                Solid("dageng_rim", SwordArrayEffect.Deep(prim));
+                Solid("dageng_ring", gold);
+                foreach (string key in SwordTheme.AllKeys)
+                {
+                    if (key == theme.Key || formation == ArrayFormation.FiveElements) Sword(key, 0.0);
+                }
+                if (formation == ArrayFormation.FiveElements)
+                {
+                    foreach (SwordTheme th in SwordTheme.CreateAll().Values)
+                    {
+                        Tinted("core", th.RunePrimary, th.RunePrimary);
+                        Tinted("streak", th.RunePrimary, SwordArrayEffect.White);
+                        Tinted("spark", th.RunePrimary, SwordArrayEffect.White);
+                    }
+                }
+            });
+        }
+
+        public BitmapSource GroundDisc(ArrayFormation formation, bool outer, SwordTheme theme)
+        {
+            string name = formation == ArrayFormation.HeavenCrown ? "dageng" : (formation == ArrayFormation.FiveElements ? "five" : "bagua");
+            if (!outer) return Tinted(name + "_inner", theme.RunePrimary, SwordArrayEffect.White);
+            return GoldDisc(name + "_outer", formation, theme);
+        }
+
+        /// <summary>The small disc in front of the hilts.</summary>
+        public BitmapSource Seal(ArrayFormation formation, SwordTheme theme)
+        {
+            return GoldDisc(formation == ArrayFormation.BaguaTiangang ? "taiji" : formation == ArrayFormation.HeavenCrown ? "dageng_wheel" : "dageng_inner", formation, theme);
+        }
+
+        private BitmapSource GoldDisc(string name, ArrayFormation formation, SwordTheme theme)
+        {
+            Color gold = SwordArrayEffect.GoldFor(formation, theme);
+            return Tinted(name, gold, SwordTrailEngine.LerpColor(gold, SwordArrayEffect.White, 0.7));
+        }
+
+        /// <summary>One row of views of a sword, rolled about its axis in steps of 180 / RollFrames degrees. Null if missing.
+        /// height is the size on screen. The smallest copy that is still large enough is used, because WPF has no mipmaps.</summary>
+        public BitmapSource Sword(string key, double height)
+        {
+            lock (_sync)
+            {
+                BitmapSource[] levels;
+                if (!_swords.TryGetValue(key, out levels))
+                {
+                    levels = new BitmapSource[SwordLevels.Length];
+                    BitmapSource sheet = Load(Path.Combine("cursors", key, "array_swords.png"));
+                    for (int i = 0, y = 0; sheet != null && i < levels.Length; i++)
+                    {
+                        int h = SwordLevels[i], w = sheet.PixelWidth / RollFrames * h / SwordLevels[0] * RollFrames;
+                        byte[] px = new byte[w * h * 4];
+                        sheet.CopyPixels(new Int32Rect(0, y, w, h), px, w * 4, 0);
+                        levels[i] = BitmapSource.Create(w, h, 96, 96, sheet.Format, null, px, w * 4);
+                        levels[i].Freeze();
+                        y += h;
+                    }
+                    _swords[key] = levels;
+                }
+                int level = 0;
+                while (level + 1 < levels.Length && SwordLevels[level + 1] >= height * 0.85) level++;
+                return levels[level];
+            }
+        }
+
+        /// <summary>Shaded solid in one colour: gray runs from black over the colour to white. Null if missing.</summary>
+        public BitmapSource Solid(string name, Color color)
+        {
+            string id = "solid" + name + color;
+            lock (_sync)
+            {
+                BitmapSource result;
+                if (_tinted.TryGetValue(id, out result)) return result;
+                BitmapSource src = Load(Path.Combine("effects", name + ".png"));
+                if (src != null)
+                {
+                    src = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
+                    int w = src.PixelWidth, h = src.PixelHeight;
+                    byte[] px = new byte[w * h * 4];
+                    src.CopyPixels(px, w * 4, 0);
+                    for (int i = 0; i < px.Length; i += 4)
+                    {
+                        double v = px[i] / 127.5;
+                        Color c = v < 1.0 ? SwordTrailEngine.LerpColor(Colors.Black, color, v) : SwordTrailEngine.LerpColor(color, SwordArrayEffect.White, v - 1.0);
+                        px[i] = c.B; px[i + 1] = c.G; px[i + 2] = c.R;
+                    }
+                    result = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, px, w * 4);
+                    result.Freeze();
+                }
+                _tinted[id] = result;
+                return result;
+            }
+        }
+
+        public BitmapSource[] Petals() { return Cut("petals", Load(Path.Combine("effects", "petals.png")), PetalFrames, 1); }
+
+        public BitmapSource[] Bolts(Color glow) { return Cut("bolts" + glow, Tinted("bolts", glow, SwordArrayEffect.White), 1, BoltRows); }
+
+        /// <summary>Grayscale mask coloured from glow (dim) to core (bright). Null if missing.
+        /// Alpha is lower than the colour, so overlapping lights add up instead of covering each other.</summary>
+        public BitmapSource Tinted(string name, Color glow, Color core)
+        {
+            string id = name + glow + core;
+            lock (_sync)
+            {
+                BitmapSource result;
+                if (_tinted.TryGetValue(id, out result)) return result;
+                BitmapSource src = Load(Path.Combine("effects", name + ".png"));
+                if (src != null)
+                {
+                    uint[] ramp = new uint[256];
+                    for (int i = 0; i < 256; i++)
+                    {
+                        double a = i / 255.0;
+                        Color c = SwordTrailEngine.LerpColor(glow, core, a * a);
+                        ramp[i] = ((uint)(i * 0.55) << 24) | ((uint)(c.R * a) << 16) | ((uint)(c.G * a) << 8) | (uint)(c.B * a);
+                    }
+                    FormatConvertedBitmap gray = new FormatConvertedBitmap(src, PixelFormats.Gray8, null, 0);
+                    int w = gray.PixelWidth, h = gray.PixelHeight;
+                    byte[] v = new byte[w * h];
+                    gray.CopyPixels(v, w, 0);
+                    uint[] px = new uint[w * h];
+                    for (int i = 0; i < px.Length; i++) px[i] = ramp[v[i]];
+                    result = BitmapSource.Create(w, h, 96, 96, PixelFormats.Pbgra32, null, px, w * 4);
+                    result.Freeze();
+                }
+                _tinted[id] = result;
+                return result;
+            }
+        }
+
+        private BitmapSource[] Cut(string id, BitmapSource src, int cols, int rows)
+        {
+            lock (_sync)
+            {
+                BitmapSource[] tiles;
+                if (_tiles.TryGetValue(id, out tiles)) return tiles;
+                if (src != null)
+                {
+                    int w = src.PixelWidth / cols, h = src.PixelHeight / rows;
+                    byte[] px = new byte[w * h * 4];
+                    tiles = new BitmapSource[cols * rows];
+                    for (int i = 0; i < tiles.Length; i++)
+                    {
+                        src.CopyPixels(new Int32Rect(i % cols * w, i / cols * h, w, h), px, w * 4, 0);
+                        tiles[i] = BitmapSource.Create(w, h, 96, 96, src.Format, null, px, w * 4);
+                        tiles[i].Freeze();
+                    }
+                }
+                _tiles[id] = tiles;
+                return tiles;
+            }
+        }
+
+        private BitmapSource Load(string relPath)
+        {
+            string path = Path.Combine(_baseDir, relPath);
+            if (!File.Exists(path)) return null;
+            try
+            {
+                BitmapImage bi = new BitmapImage();
+                bi.BeginInit();
+                bi.UriSource = new Uri(path, UriKind.Absolute);
+                bi.CacheOption = BitmapCacheOption.OnLoad;
+                bi.EndInit();
+                bi.Freeze();
+                return bi;
+            }
+            catch { return null; }
+        }
+    }
+
+    /// <summary>
+    /// Textured strips for the sword array: swords and their light trails.
+    /// A strip can get wider along its length, so swords flying at the viewer show real perspective.
+    /// Coordinates are window DIPs with Y pointing down. Later strips cover earlier ones.
+    /// </summary>
+    public class StripMesh
+    {
+        private const int OpacityLevels = 48;
+        private static readonly Dictionary<Tuple<BitmapSource, int>, Material> _materials = new Dictionary<Tuple<BitmapSource, int>, Material>();
+
+        public readonly Viewport3DVisual Visual = new Viewport3DVisual();
+        private readonly Model3DGroup _batches = new Model3DGroup();
+        private Material _material;
+        private Point3DCollection _pos;
+        private PointCollection _uv;
+        private Vector3DCollection _light;
+        private Int32Collection _idx;
+        private int _rows;
+        private bool _isEmpty = true;
+
+        public StripMesh()
+        {
+            Model3DGroup g = new Model3DGroup();
+            // The z part of a vertex normal is the brightness of that vertex. Two lights, because back faces flip their normals.
+            g.Children.Add(new DirectionalLight(Colors.White, new Vector3D(0, 0, -1)));
+            g.Children.Add(new DirectionalLight(Colors.White, new Vector3D(0, 0, 1)));
+            g.Children.Add(_batches);
+            ModelVisual3D mv = new ModelVisual3D();
+            mv.Content = g;
+            Visual.Children.Add(mv);
+            // Set a camera before the first layout. WPF throws a TypeInitializationException if it has to create the default one mid-render.
+            SetView(1.0, 1.0);
+        }
+
+        private void SetView(double w, double h)
+        {
+            OrthographicCamera cam = new OrthographicCamera(new Point3D(w * 0.5, -h * 0.5, 50.0), new Vector3D(0, 0, -1), new Vector3D(0, 1, 0), w);
+            cam.NearPlaneDistance = 1.0;
+            cam.FarPlaneDistance = 100.0;
+            cam.Freeze();
+            Visual.Camera = cam;
+            Visual.Viewport = new Rect(0, 0, w, h);
+        }
+
+        public void Begin(double width, double height)
+        {
+            if (Visual.Viewport.Width != width || Visual.Viewport.Height != height) SetView(width, height);
+            _batches.Children.Clear();
+            _rows = 0;
+            _isEmpty = false;
+        }
+
+        /// <summary>All strips added until EndBatch share one bitmap and one opacity.</summary>
+        public void BeginBatch(BitmapSource bmp, double opacity)
+        {
+            int level = (int)Math.Round(Math.Max(0.0, Math.Min(1.0, opacity)) * OpacityLevels);
+            _material = null;
+            if (bmp == null || level == 0) return;
+            Tuple<BitmapSource, int> key = Tuple.Create(bmp, level);
+            if (!_materials.TryGetValue(key, out _material))
+            {
+                ImageBrush brush = new ImageBrush(bmp);
+                brush.ViewportUnits = BrushMappingMode.Absolute; // default units would rescale UVs to the mesh bounds
+                brush.Opacity = level / (double)OpacityLevels;
+                brush.Freeze();
+                _material = new DiffuseMaterial(brush);
+                _material.Freeze();
+                _materials[key] = _material;
+            }
+            _pos = new Point3DCollection(1024);
+            _uv = new PointCollection(1024);
+            _light = new Vector3DCollection(1024);
+            _idx = new Int32Collection(3072);
+        }
+
+        /// <summary>One cross-section of a strip: centre, half-width vector, and the texture coordinates of both ends.
+        /// light 1 shows the texture unchanged, 0 is black.</summary>
+        public void AddRow(bool first, double x, double y, double hx, double hy, Point uvA, Point uvB, double light = 1.0)
+        {
+            if (_material == null) return;
+            int b = _pos.Count;
+            // Later rows sit slightly closer to the camera, so the depth test keeps draw order.
+            double z = Math.Min(45.0, _rows++ * 0.004);
+            // The middle vertex keeps the centre line straight. Two triangles per tapered row would bend it.
+            _pos.Add(new Point3D(x - hx, -(y - hy), z));
+            _pos.Add(new Point3D(x, -y, z));
+            _pos.Add(new Point3D(x + hx, -(y + hy), z));
+            _uv.Add(uvA);
+            _uv.Add(new Point((uvA.X + uvB.X) * 0.5, (uvA.Y + uvB.Y) * 0.5));
+            _uv.Add(uvB);
+            Vector3D n = LightNormal(light);
+            _light.Add(n); _light.Add(n); _light.Add(n);
+            if (first) return;
+            _idx.Add(b - 3); _idx.Add(b); _idx.Add(b - 2);
+            _idx.Add(b - 2); _idx.Add(b); _idx.Add(b + 1);
+            _idx.Add(b - 2); _idx.Add(b + 1); _idx.Add(b - 1);
+            _idx.Add(b - 1); _idx.Add(b + 1); _idx.Add(b + 2);
+        }
+
+        private static Vector3D LightNormal(double light)
+        {
+            light = Math.Max(0.0, Math.Min(1.0, light));
+            return new Vector3D(Math.Sqrt(1.0 - light * light), 0.0, light);
+        }
+
+        /// <summary>A whole texture on a grid of (n + 1) x (n + 1) window points, row by row.</summary>
+        public void AddGrid(Point[] points, int n)
+        {
+            if (_material == null) return;
+            int b = _pos.Count;
+            double z = Math.Min(45.0, _rows++ * 0.004);
+            for (int i = 0; i < points.Length; i++)
+            {
+                _pos.Add(new Point3D(points[i].X, -points[i].Y, z));
+                _uv.Add(new Point(i % (n + 1) / (double)n, i / (n + 1) / (double)n));
+                _light.Add(new Vector3D(0, 0, 1));
+            }
+            for (int y = 0; y < n; y++)
+            {
+                for (int x = 0; x < n; x++)
+                {
+                    int k = b + y * (n + 1) + x;
+                    _idx.Add(k); _idx.Add(k + n + 1); _idx.Add(k + 1);
+                    _idx.Add(k + 1); _idx.Add(k + n + 1); _idx.Add(k + n + 2);
+                }
+            }
+        }
+
+        public void EndBatch()
+        {
+            if (_material == null || _idx.Count == 0) return;
+            MeshGeometry3D mesh = new MeshGeometry3D();
+            mesh.Positions = _pos;
+            mesh.TextureCoordinates = _uv;
+            mesh.Normals = _light;
+            mesh.TriangleIndices = _idx;
+            mesh.Freeze();
+            GeometryModel3D m = new GeometryModel3D(mesh, _material);
+            m.BackMaterial = _material; // the winding depends on where a sword points
+            m.Freeze();
+            _batches.Children.Add(m);
+        }
+
+        public void Clear()
+        {
+            if (_isEmpty) return;
+            _batches.Children.Clear();
+            _isEmpty = true;
+        }
+    }
+
+    /// <summary>
+    /// Sword arrays seen from the front, as if they opened towards the viewer:
+    ///   1. BaguaTiangang (八卦天罡剑阵): 8 gate swords, 12 circling swords, 8 swords around the taiji, 32 far swords.
+    ///   2. FiveElements (五行圣剑大阵): one trio per element on a pentagram, 10 circling swords, 25 far swords.
+    ///   3. HeavenCrown (大庚剑阵): 72 swords stream in and close into a wheel, loose swords around it.
+    /// Four acts: swords pour out of a vortex, lock into place, wind up, then fly past the viewer.
+    /// World axes: x right, y down, z towards the viewer. Units are DIPs before FitScale.
     /// </summary>
     public class SwordArrayEffect
     {
-        private class ArrayMote
+        private class SwordDef
         {
-            public double Angle, Radius, SpeedR, SpeedA, Size, Phase;
-            public Color Col;
+            public SwordTheme Theme;
+            public int Layer;             // 0 = far swords behind the discs, then back to front
+            public double Angle, Radius, Z, Elevation, Len, Spin, Birth, LaunchDelay;
+            public bool Circling;         // points along the circle instead of outwards
+            public bool Streams;          // flies in with a stream of swords and through the centre
+            public bool Wheel;            // part of the closed 72-sword wheel
+            public double StreamAngle, StreamShift; // where the stream comes from, and this sword's place across it
         }
 
-        private class FloatingPetal
+        private struct Pose
         {
-            public double StartX, StartY, Vx, Vy, Size, Angle, Spin, FlipPhase, FlipSpeed, Depth;
-            public Color ColBase, ColTip;
+            public double Hx, Hy, Hz;     // pommel
+            public double Ax, Ay, Az;     // unit vector, pommel to tip
+            public double Bx, By, Bz;     // unit vector along the guard
         }
+
+        private struct Drawn
+        {
+            public SwordDef Def;
+            public Pose P;                // in view space
+            public double Depth, TipX, TipY, HiltX, HiltY, Scale;
+        }
+
+        private class Mote { public double Angle, Speed, Phase, Slope, Size; public bool Gold; }
+
+        private class Petal { public double X, Y, Z, Vx, Vy, Size, Angle, Spin, FlipPhase, FlipSpeed; }
 
         public bool IsActive;
         public double StartTime;
         public double CenterX; // physical screen px
         public double CenterY; // physical screen px
-        public double FitScale = 1.0; // auto-fits grand 72-sword array cleanly inside any screen height!
+        public double FitScale = 1.0;
         public double Duration = 5.5;
         public ArrayFormation Formation;
         public SwordTheme Theme;
 
-        private readonly List<ArrayMote> _motes = new List<ArrayMote>(80);
-        private readonly List<FloatingPetal> _petals = new List<FloatingPetal>(48);
+        public static readonly Color White = Color.FromRgb(252, 255, 250);
+
+        private const double CameraDistance = 1050.0;
+        private const double NearLimit = CameraDistance * 0.86; // geometry closer to the camera is cut off
+        private const double WindUp = 0.75;
+
+        // 72-sword wheel: the grips form a closed ring around an opening of WheelRadius.
+        private const double WheelRadius = 165.0, WheelZ = -60.0, WheelElevation = 13.0, WheelSwordLen = 520.0;
+        private const double WindUpPull = 0.10; // how far the wheel contracts before the launch
+        private const double GuardAt = 0.235; // guard position from the pommel, in sword lengths
+        private const double InnerDiscRadius = 330.0; // Bagua and five elements
+
+        private readonly List<SwordDef> _defs = new List<SwordDef>(128);
+        private readonly List<Drawn> _drawn = new List<Drawn>(128);
+        private readonly List<Mote> _motes = new List<Mote>(96);
+        private readonly List<Petal> _petals = new List<Petal>(48);
         private readonly Random _rng = new Random();
+        private double _lock, _launch;
 
-        // Standard 8 Bagua trigram binary masks (3 bits: 1=solid Yang bar, 0=broken Yin bar)
-        private static readonly int[] BaguaMasks = new int[] { 7, 3, 5, 1, 6, 2, 4, 0 };
+        // View of the current frame
+        private double _cx, _cy, _sc, _base, _pan, _st, _ct, _sy, _cyaw;
 
-        public void Trigger(double cx, double cy, double now, ArrayFormation formation, SwordTheme theme, List<MonitorInfoData> monitors)
+        /// <summary>Theme colour of polished stone and metal: darker and less neon than the glow.</summary>
+        public static Color Deep(Color c)
+        {
+            double gray = 0.7 * Math.Min(c.R, Math.Min(c.G, c.B));
+            return Color.FromRgb((byte)((c.R - gray) * 0.66), (byte)((c.G - gray) * 0.66), (byte)((c.B - gray) * 0.66));
+        }
+
+        /// <summary>Clouds in a colour opposite to the swords, so the swords stand out.</summary>
+        public static BitmapSource Clouds(ArrayAssets assets, SwordTheme theme)
+        {
+            bool warm = theme.RunePrimary.R > theme.RunePrimary.B;
+            return warm ? assets.Tinted("clouds", Color.FromRgb(74, 92, 128), Color.FromRgb(170, 190, 225))
+                        : assets.Tinted("clouds", Color.FromRgb(138, 92, 66), Color.FromRgb(236, 178, 134));
+        }
+
+        public static Color GoldFor(ArrayFormation formation, SwordTheme theme)
+        {
+            return formation == ArrayFormation.HeavenCrown ? Color.FromRgb(255, 196, 64) : theme.RuneSecondary;
+        }
+
+        public void Trigger(double cx, double cy, double now, ArrayFormation formation, SwordTheme theme, Dictionary<string, SwordTheme> allThemes, List<MonitorInfoData> monitors)
         {
             MonitorInfoData targetMon = null;
             for (int i = 0; i < monitors.Count; i++)
@@ -385,22 +879,17 @@ namespace FlyingSwordTrail
                 }
             }
             if (targetMon == null && monitors.Count > 0) targetMon = monitors[0];
+            FitScale = 1.0;
             if (targetMon != null)
             {
                 double monHdip = targetMon.Height * (96.0 / targetMon.DpiY);
                 double monWdip = targetMon.Width * (96.0 / targetMon.DpiX);
-                double neededH = (formation == ArrayFormation.HeavenCrown) ? 1060.0 : 880.0;
-                double neededW = (formation == ArrayFormation.HeavenCrown) ? 1060.0 : 880.0;
-                FitScale = Clamp(Math.Min(monHdip * 0.96 / neededH, monWdip * 0.96 / neededW), 0.58, 1.25);
+                // The nearest sword tips reach past the screen edge on purpose.
+                FitScale = Clamp(Math.Min(monHdip / 1080.0, monWdip / 1500.0), 0.5, 2.0);
 
-                double marginX = Math.Min(neededW * 0.44 * FitScale * (targetMon.DpiX / 96.0), targetMon.Width * 0.46);
-                double marginY = Math.Min(neededH * 0.44 * FitScale * (targetMon.DpiY / 96.0), targetMon.Height * 0.46);
+                double marginX = targetMon.Width * 0.38, marginY = targetMon.Height * 0.44;
                 cx = Clamp(cx, targetMon.Left + marginX, targetMon.Right - marginX);
                 cy = Clamp(cy, targetMon.Top + marginY, targetMon.Bottom - marginY);
-            }
-            else
-            {
-                FitScale = 1.0;
             }
 
             IsActive = true;
@@ -409,50 +898,111 @@ namespace FlyingSwordTrail
             CenterY = cy;
             Formation = formation;
             Theme = theme;
-            Duration = (formation == ArrayFormation.HeavenCrown) ? 6.2 : 5.3;
+            bool lotus = formation == ArrayFormation.HeavenCrown;
+            Duration = lotus ? 7.4 : 5.3;
+            _lock = lotus ? 2.35 : 1.45;
+            _launch = lotus ? 5.95 : 3.95;
+
+            _defs.Clear();
+            if (lotus)
+            {
+                List<SwordDef> wheel = AddRing(theme, 2, 72, 0.0, WheelRadius, WheelZ, WheelElevation, WheelSwordLen, 0.13);
+                for (int i = 0; i < wheel.Count; i++) { wheel[i].Wheel = true; JoinStream(wheel[i], i / 12, 6, 0.05 + 0.088 * (i % 12) + 0.03 * (i / 12), 0.40 * (i / 36.0 % 1.0) + 0.16 * _rng.NextDouble()); }
+                // Loose swords hang around the wheel: small ones behind it, large ones in front.
+                List<SwordDef> loose = AddRing(theme, 1, 26, 0.5, 700, -260, 4, 430, 0.07);
+                loose.AddRange(AddRing(theme, 3, 14, 0.3, 860, 130, 8, 500, 0.05));
+                for (int i = 0; i < loose.Count; i++)
+                {
+                    SwordDef d = loose[i];
+                    d.Radius += _rng.NextDouble() * 330.0;
+                    d.Z += (_rng.NextDouble() - 0.5) * 220.0;
+                    d.Angle += (_rng.NextDouble() - 0.5) * 0.18;
+                    d.Len *= 0.8 + 0.4 * _rng.NextDouble();
+                    JoinStream(d, i % 6, 6, 0.80 + 0.75 * _rng.NextDouble(), 0.25 * _rng.NextDouble());
+                }
+            }
+            else if (formation == ArrayFormation.BaguaTiangang)
+            {
+                AddRing(theme, 1, 12, 0.0, 452, -60, 6, 330, -0.42).ForEach(delegate(SwordDef d) { d.Circling = true; });
+                AddRing(theme, 2, 8, 0.0, 215, 0, 27, 455, 0.16);
+                AddRing(theme, 3, 8, 0.5, 112, 40, 36, 330, 0.16);
+                AddRing(theme, 0, 32, 0.5, 450, -420, 0, 900, 0.08);
+            }
+            else
+            {
+                for (int e = 0; e < 5; e++)
+                {
+                    SwordTheme th = allThemes[SwordTheme.AllKeys[e]];
+                    double a = e / 5.0 - 0.25;
+                    AddRing(th, 2, 1, a - 0.036, 285, 0, 13, 390, 0.16);
+                    AddRing(th, 2, 1, a + 0.036, 285, 0, 13, 390, 0.16);
+                    AddRing(th, 3, 1, a, 290, 20, 25, 480, 0.16);
+                    AddRing(th, 1, 1, a + 0.05, 470, -60, 6, 310, -0.42)[0].Circling = true;
+                    AddRing(th, 1, 1, a + 0.15, 470, -60, 6, 310, -0.42)[0].Circling = true;
+                    for (int j = 0; j < 5; j++) AddRing(th, 0, 1, a + (j - 2) / 25.0, 450, -420, 0, 900, 0.08);
+                }
+            }
 
             _motes.Clear();
-            int moteCount = (formation == ArrayFormation.HeavenCrown) ? 78 : 56;
-            for (int i = 0; i < moteCount; i++)
+            for (int i = 0; i < 84; i++)
             {
-                ArrayMote m = new ArrayMote();
+                Mote m = new Mote();
                 m.Angle = _rng.NextDouble() * Math.PI * 2.0;
-                m.Radius = 45.0 + _rng.NextDouble() * (formation == ArrayFormation.HeavenCrown ? 520.0 : 350.0);
-                m.SpeedR = 14.0 + _rng.NextDouble() * 62.0;
-                m.SpeedA = (_rng.NextDouble() < 0.5 ? 1.0 : -1.0) * (0.28 + _rng.NextDouble() * 0.95);
-                m.Size = 2.4 + _rng.NextDouble() * 4.5;
-                m.Phase = _rng.NextDouble() * Math.PI * 2.0;
-                m.Col = (_rng.NextDouble() < 0.45) ? theme.RuneSecondary : theme.RunePrimary;
+                m.Speed = 0.45 + _rng.NextDouble() * 0.75;
+                m.Phase = _rng.NextDouble();
+                m.Slope = -0.1 + _rng.NextDouble() * 0.9;
+                m.Size = 0.5 + _rng.NextDouble();
+                m.Gold = _rng.NextDouble() < 0.55;
                 _motes.Add(m);
             }
 
-            // Drifting, tumbling purple-violet spirit petals (凡人修仙传大庚剑阵名场面紫色落花!)
             _petals.Clear();
-            if (formation == ArrayFormation.HeavenCrown)
+            for (int i = 0; lotus && i < 10; i++)
             {
-                for (int i = 0; i < 36; i++)
-                {
-                    FloatingPetal p = new FloatingPetal();
-                    double a = _rng.NextDouble() * Math.PI * 2.0;
-                    double r = 55.0 + _rng.NextDouble() * 520.0;
-                    p.StartX = Math.Cos(a) * r;
-                    p.StartY = Math.Sin(a) * r;
-                    double driftA = a + (_rng.NextDouble() - 0.5) * 1.1;
-                    double spd = 22.0 + _rng.NextDouble() * 58.0;
-                    p.Vx = Math.Cos(driftA) * spd;
-                    p.Vy = Math.Sin(driftA) * spd + 14.0;
-                    p.Depth = 0.45 + _rng.NextDouble() * 0.95;
-                    p.Size = (7.5 + _rng.NextDouble() * 14.5) * p.Depth;
-                    p.Angle = _rng.NextDouble() * Math.PI * 2.0;
-                    p.Spin = (_rng.NextDouble() - 0.5) * 2.8;
-                    p.FlipPhase = _rng.NextDouble() * Math.PI * 2.0;
-                    p.FlipSpeed = 1.6 + _rng.NextDouble() * 2.6;
-                    bool bright = _rng.NextDouble() < 0.55;
-                    p.ColBase = bright ? Color.FromRgb(186, 86, 245) : Color.FromRgb(142, 56, 212);
-                    p.ColTip = bright ? Color.FromRgb(236, 185, 255) : Color.FromRgb(204, 128, 252);
-                    _petals.Add(p);
-                }
+                Petal p = new Petal();
+                double a = _rng.NextDouble() * Math.PI * 2.0, r = 200.0 + _rng.NextDouble() * 760.0;
+                p.X = Math.Cos(a) * r;
+                p.Y = Math.Sin(a) * r * 0.7;
+                p.Z = -350.0 + _rng.NextDouble() * 1000.0;
+                p.Vx = -45.0 + _rng.NextDouble() * 60.0;
+                p.Vy = 22.0 + _rng.NextDouble() * 50.0;
+                p.Size = 20.0 + _rng.NextDouble() * 18.0;
+                p.Angle = _rng.NextDouble() * 360.0;
+                p.Spin = (_rng.NextDouble() - 0.5) * 120.0;
+                p.FlipPhase = _rng.NextDouble();
+                p.FlipSpeed = 0.35 + _rng.NextDouble() * 0.6;
+                _petals.Add(p);
             }
+        }
+
+        /// <summary>offset is a fraction of a turn for single swords, and of a step for full rings.</summary>
+        private List<SwordDef> AddRing(SwordTheme theme, int layer, int count, double offset, double radius, double z, double elevation, double len, double spin)
+        {
+            List<SwordDef> ring = new List<SwordDef>(count);
+            for (int k = 0; k < count; k++)
+            {
+                SwordDef d = new SwordDef();
+                d.Theme = theme; d.Layer = layer; d.Radius = radius; d.Z = z; d.Len = len; d.Spin = spin;
+                d.Elevation = elevation * Math.PI / 180.0;
+                d.Angle = (k + offset) * 2.0 * Math.PI / count;
+                double turn = d.Angle / (2.0 * Math.PI);
+                turn -= Math.Floor(turn);
+                // The vortex releases three arms at once.
+                d.Birth = 0.22 + 0.10 * layer + 0.40 * ((turn * 3.0) % 1.0);
+                d.LaunchDelay = 0.09 * (3 - layer) + 0.10 * ((turn * 5.0) % 1.0);
+                ring.Add(d);
+            }
+            _defs.AddRange(ring);
+            return ring;
+        }
+
+        private static void JoinStream(SwordDef d, int stream, int streams, double birth, double launchDelay)
+        {
+            d.Streams = true;
+            d.StreamAngle = (stream + 0.35 + 0.42 * Math.Sin(stream * 2.7)) * 2.0 * Math.PI / streams;
+            d.StreamShift = ((d.Angle * 37.0) % 1.0 - 0.5) * 0.16;
+            d.Birth = birth;
+            d.LaunchDelay = launchDelay;
         }
 
         public void Update(double now)
@@ -464,777 +1014,724 @@ namespace FlyingSwordTrail
         public void ExpandBounds(ref double minX, ref double minY, ref double maxX, ref double maxY)
         {
             if (!IsActive) return;
-            const double R = 1350.0;
+            const double R = 1900.0;
             if (CenterX - R < minX) minX = CenterX - R;
             if (CenterY - R < minY) minY = CenterY - R;
             if (CenterX + R > maxX) maxX = CenterX + R;
             if (CenterY + R > maxY) maxY = CenterY + R;
         }
 
-        public void Draw(
-            DrawingContext dc,
-            double originX,
-            double originY,
-            double scaleX,
-            double scaleY,
-            double now,
-            Dictionary<string, BitmapSource> sprites,
-            Dictionary<string, BitmapSource> arrayBlades,
-            Dictionary<string, SwordTheme> allThemes)
+        public void Draw(EffectLayers layers, double originX, double originY, double scaleX, double scaleY, double width, double height, double now, ArrayAssets assets)
         {
-            if (!IsActive) return;
             double age = now - StartTime;
-            if (age < 0.0 || age >= Duration) return;
-
-            double cx = (CenterX - originX) * scaleX;
-            double cy = (CenterY - originY) * scaleY;
-            double sc = scaleX * FitScale;
-
-            if (Formation == ArrayFormation.HeavenCrown)
+            if (!IsActive || age < 0.0 || age >= Duration)
             {
-                DrawDaGeng72SwordsArray(dc, cx, cy, sc, age, arrayBlades, sprites, allThemes);
+                layers.Back.Clear(); layers.Swords.Clear(); layers.ArrayFront.Clear();
                 return;
             }
 
-            // BaguaTiangang & FiveElements shared 3-act timing with distinct ultra-detailed architectures!
-            double openT = Clamp(age / 0.65, 0.0, 1.0);
-            double openEase = 1.0 - Math.Pow(1.0 - openT, 3.0);
-            double launchStart = 3.70;
-            double launchT = Clamp((age - launchStart) / (Duration - launchStart), 0.0, 1.0);
-            double chargeFlash = 0.0;
-            if (age >= launchStart - 0.25 && age <= launchStart + 0.22)
-            {
-                chargeFlash = Math.Sin(((age - (launchStart - 0.25)) / 0.47) * Math.PI);
-            }
-            double ringFade = (age < 0.26) ? (age / 0.26) : ((age > launchStart + 0.45) ? Clamp(1.0 - (age - (launchStart + 0.45)) / 1.15, 0.0, 1.0) : 1.0);
-            double arrayScale = openEase * (1.0 + 0.14 * Math.Pow(launchT, 2.0));
+            double windUp = Clamp((age - (_launch - WindUp)) / WindUp, 0.0, 1.0);
+            double sinceLaunch = age - _launch;
+            double open = EaseOut(age / 0.9);
+            bool heaven = Formation == ArrayFormation.HeavenCrown;
+            double linger = heaven ? 0.50 : 0.12; // the wheel comes apart sword by sword, so its light stays longer
+            double fade = Clamp(age / 0.25, 0.0, 1.0) * Clamp(1.0 - (sinceLaunch - linger) / 0.65, 0.0, 1.0);
+            // Energy drives every glow: it peaks at ignition, at lock and at launch, and dips while the swords wind up.
+            double energy = 0.75 + 0.7 * Pulse(age, 0.15, 0.5) + 0.45 * Pulse(age, _lock, 0.45) + 1.0 * Pulse(age, _launch, 0.5)
+                + 0.35 * windUp * windUp * (sinceLaunch < 0.0 ? 1.0 : 0.0) + 0.06 * Math.Sin(age * 5.0);
 
-            Color cPrim = Theme.RunePrimary;
-            Color cSec = Theme.RuneSecondary;
-            Color cWhite = Color.FromRgb(250, 255, 253);
-
-            // 1. Rich Multi-Stop Ambient Celestial Sanctuary Aura
-            if (ringFade > 0.02)
+            // Camera: swings in from a steep angle, then keeps drifting. Impacts shake it.
+            double tilt = (13.0 + 10.0 * (1.0 - EaseOut(age / 1.7)) + 4.0 * Math.Sin(age * 0.9)) * Math.PI / 180.0;
+            double yaw = (-10.0 * Math.Sin(age * 0.8 - 0.6)) * Math.PI / 180.0;
+            double shiftX = 0.0;
+            double push = 1.0 + 0.07 * Smooth((age - _lock) / 2.5) - 0.10 * Smooth(windUp) + 0.16 * EaseOut(sinceLaunch / 0.5);
+            if (heaven)
             {
-                double haloR = 420.0 * arrayScale * sc;
-                RadialGradientBrush halo = new RadialGradientBrush(
-                    Color.FromArgb((byte)(ringFade * (82 + 60 * chargeFlash)), cPrim.R, cPrim.G, cPrim.B),
-                    Color.FromArgb(0, cPrim.R, cPrim.G, cPrim.B));
-                halo.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(ringFade * 48), cSec.R, cSec.G, cSec.B), 0.46));
-                halo.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(ringFade * 18), cPrim.R, cPrim.G, cPrim.B), 0.78));
-                halo.Freeze();
-                dc.DrawEllipse(halo, null, new Point(cx, cy), haloR, haloR);
+                // Far shot while the wheel forms, then a push-in that passes the side of the wheel and ends in front of it.
+                double near = Smooth((age - 2.45) / 1.9), side = Math.Sin(Math.PI * Clamp((age - 2.15) / 2.5, 0.0, 1.0));
+                side *= side;
+                tilt = (9.0 + 17.0 * (1.0 - Smooth((age - 2.6) / 1.8)) + 2.5 * Math.Sin(age * 0.9)) * Math.PI / 180.0;
+                yaw = (-20.0 * (1.0 - Smooth((age - 2.9) / 1.7)) - 24.0 * side + 3.0 * Math.Sin(age * 0.8)) * Math.PI / 180.0;
+                push = 0.50 + 0.66 * near + 0.05 * Smooth((age - 4.2) / 1.7) + 0.22 * EaseOut(sinceLaunch / 0.9);
+                shiftX = -300.0 * side;
+            }
+            _st = Math.Sin(tilt); _ct = Math.Cos(tilt); _sy = Math.Sin(yaw); _cyaw = Math.Cos(yaw);
+            double shake = 9.0 * Pulse(age, _lock, 0.35) + (heaven ? 9.0 : 24.0) * Pulse(age, _launch, 0.55);
+            _sc = scaleX * FitScale * push;
+            _base = scaleX * FitScale;
+            _pan = shiftX * _base;
+            _cx = (CenterX - originX) * scaleX + _pan + shake * Math.Sin(age * 71.0) * scaleX;
+            _cy = (CenterY - originY) * scaleY + shake * Math.Cos(age * 83.0) * scaleX;
+
+            using (DrawingContext dc = layers.Back.Open()) DrawBackdrop(dc, assets, age, open, fade, energy, windUp);
+            DrawSwords(layers.Swords, assets, age, fade, energy, windUp, width, height);
+            using (DrawingContext dc = layers.ArrayFront.Open()) DrawForeground(dc, assets, age, open, fade, energy, windUp, width, height);
+        }
+
+        // ------------------------------------------------------------------------- swords
+
+        /// <summary>World-space pose of one sword at any time. Trails sample it in the past.</summary>
+        private bool GetPose(SwordDef d, double t, out Pose p)
+        {
+            p = new Pose();
+            double born = Clamp((t - d.Birth) / (d.Streams ? 1.15 : 0.85), 0.0, 1.0);
+            if (born <= 0.0) return false;
+            double inv = 1.0 - born;
+            double e = 1.0 - inv * inv * inv * inv;
+            double w = Clamp((t - (_launch - WindUp)) / WindUp, 0.0, 1.0);
+            double fly = Math.Max(0.0, t - _launch - d.LaunchDelay);
+            double dir = Math.Sign(d.Spin);
+
+            // Fast swirl on entry, slow turn while locked, fast spin before the launch.
+            double ang = d.Angle + d.Spin * t - dir * 2.6 * (1.0 - e) + dir * 1.5 * w * w * w;
+            double relax = 1.0 - Smooth(fly / 0.14);
+            double radius = d.Radius * (e + 0.55 * Math.Sin(Math.PI * Math.Min(1.0, e * 1.02)) * inv) * (1.0 - 0.30 * w * w * relax)
+                + (d.Wheel ? 0.0 : 8.0 * Math.Sin(t * 2.2 + d.Angle * 3.0) * e);
+            double z = d.Z - 1700.0 * (1.0 - e) - 90.0 * w * w * relax;
+            double elev = d.Elevation + (1.0 - e) * 0.9 + 0.62 * w * w * relax * (1.2 - d.Elevation) + (d.Wheel ? 0.0 : 0.035 * Math.Sin(t * 1.9 + d.Angle * 2.0));
+
+            if (d.Streams)
+            {
+                // The flight path below replaces the spiral entry.
+                ang = d.Angle + d.Spin * t + dir * (d.Wheel ? 0.7 : 0.2) * w * w * w;
+                radius = d.Radius * (1.0 - WindUpPull * w * w * relax);
+                z = d.Z;
+                elev = d.Elevation;
             }
 
-            // 2. Ignition & Finale Shockwaves
-            if (age < 0.92)
+            double ca = Math.Cos(ang), sa = Math.Sin(ang), ce = Math.Cos(elev), se = Math.Sin(elev);
+            double tx = -sa * dir, ty = ca * dir;
+            // Entering swords follow their spiral. Circling swords keep doing so until the launch turns them outwards.
+            double along = d.Streams ? 0.0 : d.Circling ? Math.Max(1.0 - e, 1.0 - Smooth(w * 1.4)) : 1.0 - e;
+            p.Ax = ca * ce * (1.0 - along) + tx * along;
+            p.Ay = sa * ce * (1.0 - along) + ty * along;
+            p.Az = se;
+            Normalize(ref p.Ax, ref p.Ay, ref p.Az);
+
+            double back = d.Circling ? along * d.Len * 0.5 : 0.0;
+            double dist = 700.0 * fly + 5200.0 * fly * fly;
+            p.Hx = ca * radius + p.Ax * (dist - back);
+            p.Hy = sa * radius + p.Ay * (dist - back);
+            p.Hz = z + p.Az * (dist - back);
+
+            if (d.Streams && born < 1.0)
             {
-                double st = age / 0.92;
-                double se = 1.0 - Math.Pow(1.0 - st, 3.0);
-                double sf = Math.Pow(1.0 - st, 1.6);
-                DrawGlowRing(dc, cx, cy, (18.0 + 490.0 * se) * sc, cPrim, cWhite, sf, 10.5 * (1.0 - 0.6 * st) * sc);
-                DrawGlowRing(dc, cx, cy, (10.0 + 360.0 * se) * sc, cSec, cWhite, sf * 0.85, 5.5 * (1.0 - 0.5 * st) * sc);
-            }
-            if (age > launchStart - 0.04 && age < launchStart + 0.92)
-            {
-                double st = (age - (launchStart - 0.04)) / 0.96;
-                double se = 1.0 - Math.Pow(1.0 - st, 2.8);
-                double sf = Math.Pow(1.0 - st, 1.5);
-                DrawGlowRing(dc, cx, cy, (60.0 + 640.0 * se) * sc, cSec, cWhite, sf, 13.0 * (1.0 - 0.6 * st) * sc);
+                // From beside the camera into the depth behind the centre, then out towards the slot.
+                double u = 1.0 - Math.Pow(1.0 - born, 2.1), v = 1.0 - u;
+                double s0 = d.StreamAngle + d.StreamShift, s1 = s0 + 1.0, fx = p.Ax, fy = p.Ay, fz = p.Az;
+                // The start is fixed relative to the camera, so that no sword appears inside the picture.
+                double wx = Math.Cos(s0) * 1650.0, wy = Math.Sin(s0) * 1300.0, wz = 560.0;
+                Unrotate(ref wx, ref wy, ref wz);
+                double[] px = { wx, Math.Cos(s1) * 700.0, ca * 40.0, ca * radius };
+                double[] py = { wy, Math.Sin(s1) * 700.0, sa * 40.0, sa * radius };
+                double[] pz = { wz, 40.0, z - 220.0, z };
+                double b0 = v * v * v, b1 = 3.0 * v * v * u, b2 = 3.0 * v * u * u, b3 = u * u * u;
+                p.Hx = b0 * px[0] + b1 * px[1] + b2 * px[2] + b3 * px[3];
+                p.Hy = b0 * py[0] + b1 * py[1] + b2 * py[2] + b3 * py[3];
+                p.Hz = b0 * pz[0] + b1 * pz[1] + b2 * pz[2] + b3 * pz[3];
+                double t0 = v * v, t1 = 2.0 * u * v, t2 = u * u;
+                p.Ax = t0 * (px[1] - px[0]) + t1 * (px[2] - px[1]) + t2 * (px[3] - px[2]);
+                p.Ay = t0 * (py[1] - py[0]) + t1 * (py[2] - py[1]) + t2 * (py[3] - py[2]);
+                p.Az = t0 * (pz[1] - pz[0]) + t1 * (pz[2] - pz[1]) + t2 * (pz[3] - pz[2]);
+                Normalize(ref p.Ax, ref p.Ay, ref p.Az);
+                double settle = Smooth((u - 0.70) / 0.30);
+                p.Ax += (fx - p.Ax) * settle; p.Ay += (fy - p.Ay) * settle; p.Az += (fz - p.Az) * settle;
+                Normalize(ref p.Ax, ref p.Ay, ref p.Az);
             }
 
-            // 3. Ultra-Detailed Formation Sacred Geometry
-            if (ringFade > 0.02)
+            if (d.Streams && fly > 0.0)
             {
-                if (Formation == ArrayFormation.FiveElements)
+                // Out of the slot along the blade, then sideways and past the camera. The sword points where it flies.
+                double a1 = 260.0 * fly + 700.0 * fly * fly, s = 620.0 * fly * fly * dir, c = 1500.0 * fly * fly, ax0 = p.Ax, ay0 = p.Ay, az0 = p.Az;
+                p.Hx = ca * radius + ax0 * a1 + tx * s;
+                p.Hy = sa * radius + ay0 * a1 + ty * s;
+                p.Hz = z + az0 * a1 + c;
+                double va = 260.0 + 1400.0 * fly, vs = 1240.0 * fly * dir, vc = 3000.0 * fly;
+                p.Ax = ax0 * va + tx * vs;
+                p.Ay = ay0 * va + ty * vs;
+                p.Az = az0 * va + vc;
+                Normalize(ref p.Ax, ref p.Ay, ref p.Az);
+            }
+
+            // Guard direction: tangent, rolled about the blade. Two half-turns run around the ring like a wave.
+            double turn = d.Angle / (2.0 * Math.PI);
+            turn -= Math.Floor(turn);
+            double roll = (d.Wheel ? 0.0 : 0.25) * Math.Sin(t * 1.3 + d.Angle * 2.0) + (d.Streams ? 0.0 : (1.0 - e) * 7.0)
+                + (d.Wheel ? (1.0 - born) * 5.0 : 0.0) + (d.Streams ? 0.0 : Math.PI) * (Smooth((t - _lock - 0.30 - 0.8 * turn) / 0.45) + Smooth((t - _lock - 1.50 - 0.6 * turn) / 0.45)) + (d.Streams ? 2.0 * fly * fly : 2.0 * Math.PI * Smooth(fly / 0.5));
+            // Side vector perpendicular to the blade, as close to the tangent as possible.
+            double sx, sy2, sz;
+            if (d.Circling && along > 0.5) { sx = ca; sy2 = sa; sz = 0.0; } else { sx = tx; sy2 = ty; sz = 0.0; }
+            double dot = sx * p.Ax + sy2 * p.Ay + sz * p.Az;
+            sx -= p.Ax * dot; sy2 -= p.Ay * dot; sz -= p.Az * dot;
+            Normalize(ref sx, ref sy2, ref sz);
+            double ux = p.Ay * sz - p.Az * sy2, uy = p.Az * sx - p.Ax * sz, uz = p.Ax * sy2 - p.Ay * sx;
+            double cr = Math.Cos(roll), sr = Math.Sin(roll);
+            p.Bx = sx * cr + ux * sr; p.By = sy2 * cr + uy * sr; p.Bz = sz * cr + uz * sr;
+
+            Rotate(ref p.Hx, ref p.Hy, ref p.Hz);
+            Rotate(ref p.Ax, ref p.Ay, ref p.Az);
+            Rotate(ref p.Bx, ref p.By, ref p.Bz);
+            return true;
+        }
+
+        private void DrawSwords(StripMesh mesh, ArrayAssets assets, double age, double fade, double energy, double windUp, double width, double height)
+        {
+            _drawn.Clear();
+            for (int i = 0; i < _defs.Count; i++)
+            {
+                Drawn s = new Drawn();
+                s.Def = _defs[i];
+                if (!GetPose(s.Def, age, out s.P) || s.P.Hz > NearLimit) continue;
+                double tz = Math.Min(NearLimit, s.P.Hz + s.P.Az * s.Def.Len);
+                s.Depth = s.P.Hz + tz;
+                s.Scale = Project(s.P.Hx, s.P.Hy, s.P.Hz, out s.HiltX, out s.HiltY);
+                double len = s.P.Az > 1e-4 ? Math.Min(s.Def.Len, (NearLimit - s.P.Hz) / s.P.Az) : s.Def.Len;
+                Project(s.P.Hx + s.P.Ax * len, s.P.Hy + s.P.Ay * len, s.P.Hz + s.P.Az * len, out s.TipX, out s.TipY);
+                _drawn.Add(s);
+            }
+            _drawn.Sort(CompareDrawOrder);
+
+            bool heaven = Formation == ArrayFormation.HeavenCrown;
+            mesh.Begin(width, height);
+            if (heaven) DrawWheelLight(mesh, assets, age, fade, energy);
+            bool heartDone = !heaven, discsDone = heaven;
+            int from = 0;
+            while (from < _drawn.Count)
+            {
+                int layer = _drawn[from].Def.Layer;
+                int to = from;
+                while (to < _drawn.Count && _drawn[to].Def.Layer == layer) to++;
+                double gone = heaven ? (age - _launch - 0.95) / 0.45 : (age - _launch - 0.42 - 0.09 * (3 - layer)) / 0.55;
+                double alpha = Clamp(1.0 - gone, 0.0, 1.0);
+                if (layer > 0 && !discsDone) { DrawDiscs(mesh, assets, age, fade, windUp); discsDone = true; }
+                if (layer > 2 && !heartDone) { DrawWheelHeart(mesh, assets, age, fade, energy, windUp); heartDone = true; }
+
+                if (_drawn[from].Def.Wheel) DrawNeedles(mesh, assets, age, alpha);
+
+                // Trails lie below the swords of their own layer. One batch per texture.
+                for (int k = 0; k < SwordTheme.AllKeys.Length; k++)
                 {
-                    DrawMasterFiveElementsArchitecture(dc, cx, cy, arrayScale, age, ringFade, chargeFlash, allThemes, sc);
+                    bool open = false;
+                    for (int i = from; i < to; i++)
+                    {
+                        if (_drawn[i].Def.Theme.Key != SwordTheme.AllKeys[k]) continue;
+                        if (!open) { mesh.BeginBatch(assets.Tinted("streak", heaven && _drawn[i].Def.Wheel ? GoldFor(Formation, Theme) : _drawn[i].Def.Theme.RunePrimary, White), alpha); open = true; }
+                        AddTrail(mesh, _drawn[i], age);
+                    }
+                    if (open) mesh.EndBatch();
                 }
+                BitmapSource sheet = null;
+                for (int i = from; i < to; i++)
+                {
+                    Drawn s = _drawn[i];
+                    double mid = Clamp(s.P.Hz + s.P.Az * s.Def.Len * 0.5, -5000.0, NearLimit);
+                    BitmapSource b = assets.Sword(s.Def.Theme.Key, 1.05 * s.Def.Len * _sc * CameraDistance / (CameraDistance - mid));
+                    if (b != sheet)
+                    {
+                        if (sheet != null) mesh.EndBatch();
+                        sheet = b;
+                        mesh.BeginBatch(sheet, alpha);
+                    }
+                    if (sheet != null) AddSword(mesh, s, age);
+                }
+                if (sheet != null) mesh.EndBatch();
+                from = to;
+            }
+            if (!discsDone) DrawDiscs(mesh, assets, age, fade, windUp);
+            if (!heartDone) DrawWheelHeart(mesh, assets, age, fade, energy, windUp);
+        }
+
+        /// <summary>The two discs of the Bagua and five-element arrays. They lie between the far swords and the others.</summary>
+        private void DrawDiscs(StripMesh mesh, ArrayAssets assets, double age, double fade, double windUp)
+        {
+            double open = EaseOut(age / 0.9), outerR = Formation == ArrayFormation.BaguaTiangang ? 560.0 : 590.0, fill = ArrayAssets.DiscFill;
+            double spin = (1.0 - open) * 2.2 + 0.8 * windUp * windUp * windUp;
+            MeshPlane(mesh, assets.GroundDisc(Formation, true, Theme), outerR * open / fill, -age * 0.12 - spin, -210.0, fade * 0.60);
+            MeshPlane(mesh, assets.Solid("dageng_ring", GoldFor(Formation, Theme)), 1.03 * outerR * open / fill, 0.0, -205.0, fade);
+            MeshPlane(mesh, assets.GroundDisc(Formation, false, Theme), InnerDiscRadius * open / fill, InnerDiscAngle(age, windUp), -40.0, fade * 0.65);
+        }
+
+        /// <summary>Gold light lines between the blades of the wheel, starting at the guard ring.</summary>
+        private void DrawNeedles(StripMesh mesh, ArrayAssets assets, double age, double alpha)
+        {
+            double grow = EaseOut((age - _lock + 0.15) / 0.5);
+            if (grow <= 0.0) return;
+            Color gold = GoldFor(Formation, Theme);
+            mesh.BeginBatch(assets.Tinted("needle", gold, gold), alpha * (1.0 - Smooth((age - _launch) / 0.3)));
+            for (int i = 0; i < _drawn.Count; i++)
+            {
+                if (!_drawn[i].Def.Wheel) continue;
+                Pose a = _drawn[i].P;
+                // Half a slot aside. The guard vector turns with the blade, so take the side from the wheel axis instead.
+                double ox = 0.0, oy = 0.0, oz = WheelZ;
+                Rotate(ref ox, ref oy, ref oz);
+                double ux = a.Hx - ox, uy = a.Hy - oy, uz = a.Hz - oz, nx = 0.0, ny = 0.0, nz = 1.0;
+                Rotate(ref nx, ref ny, ref nz);
+                double sx = ny * uz - nz * uy, sy = nz * ux - nx * uz, sz = nx * uy - ny * ux;
+                double half = Math.PI / 72.0;
+                for (int k = 0; k < 6; k++)
+                {
+                    double f = k / 5.0, d = a.Hz > NearLimit ? 0.0 : WheelSwordLen * (GuardAt + 0.028 + (0.44 * f) * grow);
+                    double side = half * (1.0 + d / WheelRadius);
+                    double x, y;
+                    double p = Project(a.Hx + a.Ax * d + sx * side, a.Hy + a.Ay * d + sy * side, Math.Min(NearLimit, a.Hz + a.Az * d + sz * side), out x, out y);
+                    double dx = a.Ax, dy = a.Ay, l = Math.Max(1e-3, Math.Sqrt(dx * dx + dy * dy)), w = 7.5 * p * _sc;
+                    mesh.AddRow(k == 0, x, y, -dy / l * w, dx / l * w, new Point(f, 0.02), new Point(f, 0.98));
+                }
+            }
+            mesh.EndBatch();
+        }
+
+        /// <summary>Draws a square texture lying in the plane of the formation with true perspective.</summary>
+        private void MeshPlane(StripMesh mesh, BitmapSource bmp, double radius, double angle, double z, double opacity)
+        {
+            if (bmp == null || opacity <= 0.01 || radius <= 1.0) return;
+            const int N = 14;
+            Point[] points = new Point[(N + 1) * (N + 1)];
+            double c = Math.Cos(angle) * radius, s = Math.Sin(angle) * radius;
+            for (int i = 0; i < points.Length; i++)
+            {
+                double u = i % (N + 1) * 2.0 / N - 1.0, v = i / (N + 1) * 2.0 / N - 1.0;
+                double x = u * c - v * s, y = u * s + v * c, pz = z, sx, sy;
+                Rotate(ref x, ref y, ref pz);
+                Project(x, y, Math.Min(pz, NearLimit), out sx, out sy);
+                points[i] = new Point(sx, sy);
+            }
+            mesh.BeginBatch(bmp, opacity);
+            mesh.AddGrid(points, N);
+            mesh.EndBatch();
+        }
+
+        /// <summary>Glow behind the 72-sword wheel. The grips stand out against it.</summary>
+        private void DrawWheelLight(StripMesh mesh, ArrayAssets assets, double age, double fade, double energy)
+        {
+            Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
+            double lit = fade * Smooth((age - 0.5) / 1.6);
+            MeshPlane(mesh, assets.Tinted("mist", cPrim, cPrim), 950.0, age * 0.18, -330.0, lit * 0.26);
+            MeshPlane(mesh, assets.Tinted("core", cPrim, White), 760.0, 0.0, -160.0, lit * Clamp(0.30 * energy * energy, 0.0, 0.40));
+            MeshPlane(mesh, assets.Tinted("core", cGold, White), 400.0, 0.0, -120.0, lit * Clamp(0.36 * energy * energy, 0.0, 0.40));
+        }
+
+        /// <summary>Jade rim, vajra wheel, gold guard ring and rune band of the 72-sword wheel.</summary>
+        private void DrawWheelHeart(StripMesh mesh, ArrayAssets assets, double age, double fade, double energy, double windUp)
+        {
+            double radius = WheelRadius * (1.0 - WindUpPull * windUp * windUp), z = WheelZ;
+            double elev = WheelElevation * Math.PI / 180.0, guard = GuardAt * WheelSwordLen;
+            double shown = fade * Smooth((age - _lock + 0.55) / 0.55) * (1.0 - Smooth((age - _launch - 0.15) / 0.45));
+            if (shown <= 0.01) return;
+            double grow = 0.55 + 0.45 * EaseOut((age - _lock + 0.55) / 0.6), fill = ArrayAssets.DiscFill;
+            Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
+            double turn = age * 0.13 + 0.7 * windUp * windUp * windUp;
+            BitmapSource arcs = assets.Tinted("dageng_arcs", cPrim, White);
+
+            // Inside the opening, slightly deeper than the grips.
+            MeshPlane(mesh, assets.Tinted("mist", cGold, cGold), radius * 1.15 * grow, age * 0.9, z - 50.0, shown * 0.55);
+            MeshPlane(mesh, arcs, radius * 0.90 * grow / fill, age * 1.3, z - 35.0, shown * 0.55);
+            MeshPlane(mesh, assets.Seal(Formation, Theme), radius * 0.80 * grow / fill, -age * 0.35 - 1.6 * windUp * windUp * windUp, z - 30.0, shown * Clamp(energy, 0.0, 1.0));
+
+            // Solid rings do not turn, so their highlights stay on the side of the light.
+            MeshPlane(mesh, assets.Solid("dageng_rim", Deep(cPrim)), radius * 1.10 * grow / fill, 0.0, z + 8.0, shown);
+            double ringR = (radius + guard * Math.Cos(elev)) / 0.965, ringZ = z + guard * Math.Sin(elev) + 6.0;
+            MeshPlane(mesh, assets.Solid("dageng_ring", cGold), ringR * grow / fill, 0.0, ringZ, shown);
+
+            // Light sweeping over grips and blades, and the rune band across the blades.
+            MeshPlane(mesh, arcs, ringR * 1.06 * grow / fill, -age * 0.7, ringZ + 4.0, shown * 0.28);
+            MeshPlane(mesh, arcs, ringR * 1.95 * grow / fill, age * 0.45 + 2.0, ringZ + 30.0, shown * 0.32);
+            MeshPlane(mesh, assets.GroundDisc(Formation, true, Theme), 620.0 * grow / fill, -age * 0.10, ringZ + 34.0, shown * 0.30);
+        }
+
+        private static int CompareDrawOrder(Drawn a, Drawn b)
+        {
+            int c = a.Def.Layer.CompareTo(b.Def.Layer);
+            return c != 0 ? c : a.Depth.CompareTo(b.Depth);
+        }
+
+        private void AddSword(StripMesh mesh, Drawn s, double age)
+        {
+            const int Rows = 14;
+            double len = s.Def.Len;
+            // The views start 0.02 above the tip and end 0.03 below the pommel. d runs from the pommel towards the tip.
+            double dMin = -0.03 * len, dMax = 1.02 * len;
+            if (s.P.Az > 1e-4) dMax = Math.Min(dMax, (NearLimit - s.P.Hz) / s.P.Az);
+            if (dMax <= dMin) return;
+
+            double dx = s.TipX - s.HiltX, dy = s.TipY - s.HiltY;
+            double dl = Math.Sqrt(dx * dx + dy * dy);
+            if (dl < 1e-3) return;
+            dx /= dl; dy /= dl;
+
+            // Direction from the sword to the camera decides which rolled view faces the viewer.
+            double vx = -(s.P.Hx + s.P.Ax * len * 0.5), vy = -(s.P.Hy + s.P.Ay * len * 0.5), vz = CameraDistance - (s.P.Hz + s.P.Az * len * 0.5);
+            Normalize(ref vx, ref vy, ref vz);
+            double rx = vy * s.P.Az - vz * s.P.Ay, ry = vz * s.P.Ax - vx * s.P.Az, rz = vx * s.P.Ay - vy * s.P.Ax;
+            Normalize(ref rx, ref ry, ref rz);
+            double roll = Math.Atan2(vx * s.P.Bx + vy * s.P.By + vz * s.P.Bz, rx * s.P.Bx + ry * s.P.By + rz * s.P.Bz);
+            int view = (int)Math.Round(roll / Math.PI * ArrayAssets.RollFrames) % ArrayAssets.RollFrames;
+            if (view < 0) view += ArrayAssets.RollFrames;
+            // One light for the whole array, from the upper left. The views carry their bright edge on the left,
+            // so swords whose right edge faces the light use the mirrored view. Only symmetric swords can do that.
+            double facing = 0.80 * dx - 0.60 * dy;
+            bool mirror = facing < 0.0 && (s.Def.Theme.Key == "qingming" || s.Def.Theme.Key == "xuanyuan");
+            if (mirror) view = (ArrayAssets.RollFrames - view) % ArrayAssets.RollFrames;
+            double depth = Clamp(1.0 + (s.P.Hz + s.P.Az * len * 0.5) / 1600.0, 0.45, 1.0);
+            double shade = depth * (0.40 + 0.50 * Math.Pow(Math.Abs(facing), 0.7));
+            // A glint runs along the blade.
+            double glint = (age * 0.55 + s.Def.Angle * 0.95) % 1.6;
+            // The small inset keeps filtering away from the neighbouring view.
+            double u0 = (view + 0.004) / ArrayAssets.RollFrames, u1 = (view + 0.996) / ArrayAssets.RollFrames;
+            if (mirror) { double swap = u0; u0 = u1; u1 = swap; }
+
+            for (int i = 0; i < Rows; i++)
+            {
+                double d = dMax + (dMin - dMax) * i / (Rows - 1);
+                double x, y;
+                double hw = ArrayAssets.SwordHalfWidth * len * Project(s.P.Hx + s.P.Ax * d, s.P.Hy + s.P.Ay * d, s.P.Hz + s.P.Az * d, out x, out y) * _sc;
+                double v = (1.02 - d / len) / 1.05;
+                double g = (d / len - glint) / 0.13;
+                double sink = s.Def.Wheel ? 0.85 + 0.15 * Clamp(d / (GuardAt * len), 0.0, 1.0) : 1.0; // grips recede into the opening
+                mesh.AddRow(i == 0, x, y, -dy * hw, dx * hw, new Point(u0, v), new Point(u1, v), sink * (shade + 0.45 * depth * Math.Exp(-g * g)));
+            }
+        }
+
+        /// <summary>Light left behind by the middle of the blade over the last moments.</summary>
+        private void AddTrail(StripMesh mesh, Drawn s, double age)
+        {
+            const int Rows = 9;
+            double[] px = new double[Rows], py = new double[Rows], pw = new double[Rows];
+            int n = 0;
+            double path = 0.0;
+            for (int i = 0; i < Rows; i++)
+            {
+                Pose p;
+                if (!GetPose(s.Def, age - i * 0.030, out p)) break;
+                double m = s.Def.Len * 0.45;
+                double z = p.Hz + p.Az * m;
+                if (z > NearLimit) { if (n == 0) continue; break; }
+                pw[n] = Project(p.Hx + p.Ax * m, p.Hy + p.Ay * m, z, out px[n], out py[n]);
+                if (n > 0) path += Math.Sqrt((px[n] - px[n - 1]) * (px[n] - px[n - 1]) + (py[n] - py[n - 1]) * (py[n] - py[n - 1]));
+                n++;
+            }
+            // Slow swords leave no trail. The width grows with the speed, so trails never pop in.
+            double strength = Clamp((path / _sc - 60.0) / 260.0, 0.0, 1.0);
+            if (n < 3 || strength <= 0.0) return;
+            double width = (7.0 + 15.0 * strength) * strength * s.Def.Len / 400.0 * _sc;
+            for (int i = 0; i < n; i++)
+            {
+                int a = Math.Max(0, i - 1), b = Math.Min(n - 1, i + 1);
+                double dx = px[a] - px[b], dy = py[a] - py[b];
+                double l = Math.Max(1e-3, Math.Sqrt(dx * dx + dy * dy));
+                double u = 0.995 - 0.99 * i / (n - 1);
+                double w = width * pw[i];
+                mesh.AddRow(i == 0, px[i], py[i], -dy / l * w, dx / l * w, new Point(u, 0.02), new Point(u, 0.98));
+            }
+        }
+
+        // ------------------------------------------------------------------------- view
+
+        private void Rotate(ref double x, ref double y, ref double z)
+        {
+            double y1 = y * _ct - z * _st, z1 = y * _st + z * _ct;
+            double x2 = x * _cyaw + z1 * _sy;
+            z = -x * _sy + z1 * _cyaw;
+            x = x2;
+            y = y1;
+        }
+
+        private void Unrotate(ref double x, ref double y, ref double z)
+        {
+            double x1 = x * _cyaw - z * _sy, z1 = x * _sy + z * _cyaw;
+            z = -y * _st + z1 * _ct;
+            y = y * _ct + z1 * _st;
+            x = x1;
+        }
+
+        /// <summary>View space to window DIPs. Returns the perspective scale.</summary>
+        private double Project(double x, double y, double z, out double sx, out double sy)
+        {
+            double p = CameraDistance / Math.Max(1.0, CameraDistance - z);
+            sx = _cx + x * p * _sc;
+            sy = _cy + y * p * _sc;
+            return p;
+        }
+
+        private static void Normalize(ref double x, ref double y, ref double z)
+        {
+            double l = Math.Max(1e-9, Math.Sqrt(x * x + y * y + z * z));
+            x /= l; y /= l; z /= l;
+        }
+
+        // ------------------------------------------------------------------------- light and rings
+
+        /// <summary>Draws a square texture lying in the plane of the formation, spanning [-radius, radius].</summary>
+        private void DrawPlane(DrawingContext dc, BitmapSource bmp, double radius, double angle, double z, double opacity)
+        {
+            if (bmp == null || opacity <= 0.01 || radius <= 1.0) return;
+            double ox = 0.0, oy = 0.0, oz = z;
+            Rotate(ref ox, ref oy, ref oz);
+            double sx, sy;
+            double p = Project(ox, oy, oz, out sx, out sy) * radius * _sc;
+            double ax = Math.Cos(angle), ay = Math.Sin(angle), az = 0.0, bx = -ay, by = ax, bz = 0.0;
+            Rotate(ref ax, ref ay, ref az);
+            Rotate(ref bx, ref by, ref bz);
+            DrawSprite(dc, bmp, new Matrix(ax * p, ay * p, bx * p, by * p, sx, sy), opacity);
+        }
+
+        /// <summary>The matrix maps the unit square [-1, 1] to the window.</summary>
+        private static void DrawSprite(DrawingContext dc, BitmapSource bmp, Matrix m, double opacity)
+        {
+            if (bmp == null || opacity <= 0.01) return;
+            dc.PushTransform(new MatrixTransform(m));
+            FxCache.DrawImage(dc, bmp, new Rect(-1.0, -1.0, 2.0, 2.0), opacity, bmp.PixelWidth, bmp.PixelHeight);
+            dc.Pop();
+        }
+
+        private void DrawFlare(DrawingContext dc, BitmapSource bmp, double x, double y, double radius, double angle, double opacity)
+        {
+            double r = radius * _sc, c = Math.Cos(angle) * r, s = Math.Sin(angle) * r;
+            DrawSprite(dc, bmp, new Matrix(c, s, -s, c, x, y), opacity);
+        }
+
+        private void DrawBackdrop(DrawingContext dc, ArrayAssets assets, double age, double open, double fade, double energy, double windUp)
+        {
+            bool heaven = Formation == ArrayFormation.HeavenCrown;
+            Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
+
+            // Dim the desktop so that light reads as light, also over white windows.
+            double veil = Clamp(age / 0.35, 0.0, 1.0) * Clamp(1.0 - (age - _launch - (heaven ? 0.85 : 0.55)) / 0.6, 0.0, 1.0);
+            BitmapSource clouds = Clouds(assets, Theme);
+            bool warm = Theme.RunePrimary.R > Theme.RunePrimary.B;
+            Color deep = warm ? Color.FromRgb(8, 10, 17) : Color.FromRgb(19, 13, 10);
+            RadialGradientBrush dark = new RadialGradientBrush();
+            dark.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(veil * 238), deep.R, deep.G, deep.B), 0.0));
+            dark.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(veil * 232), deep.R, deep.G, deep.B), 0.55));
+            dark.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(veil * 190), deep.R, deep.G, deep.B), 0.80));
+            dark.GradientStops.Add(new GradientStop(Color.FromArgb(0, deep.R, deep.G, deep.B), 1.0));
+            dark.Freeze();
+            dc.DrawEllipse(dark, null, new Point(_cx - _pan, _cy), 1500.0 * _base, 1300.0 * _base);
+            // The clouds drift and grow a little with the camera, much less than the array.
+            double cloud = _base * (1.16 + 0.16 * _sc / _base);
+            DrawSprite(dc, clouds, new Matrix(1080.0 * cloud, 0, 0, 607.0 * cloud, _cx - 0.85 * _pan - (40.0 - 12.0 * age) * _base, _cy - 20.0 * _base), veil * (heaven ? 0.95 : 0.70));
+            if (fade <= 0.01) return;
+
+            BitmapSource mist = assets.Tinted("mist", cPrim, cPrim), rays = assets.Tinted("rays", cPrim, White), goldRays = assets.Tinted("rays", cGold, White);
+            if (heaven)
+            {
+                // Rays only flare up when the wheel ignites and when it comes apart. The rest of its light is part of the mesh.
+                double burst = Pulse(age, 0.25, 0.7) * 0.7 + Pulse(age, _lock - 0.15, 1.1) + Pulse(age, _launch, 0.8);
+                DrawPlane(dc, rays, 1250.0, age * 0.10, WheelZ, fade * Clamp(0.5 * burst, 0.0, 0.6));
+                DrawPlane(dc, goldRays, 1050.0, -age * 0.17 + 0.5, WheelZ, fade * Clamp(0.6 * burst, 0.0, 0.7));
+                DrawShock(dc, assets, (age - _lock + 0.05) / 0.9, 1100.0, cGold, 0.9);
+                DrawShock(dc, assets, (age - _launch) / 0.8, 1500.0, cGold, 0.7);
+                return;
+            }
+            double pull = 1.0 - 0.18 * windUp * windUp;
+            DrawPlane(dc, mist, 1500.0 * (0.4 + 0.6 * open) * pull, age * 0.16 + 1.3, -520.0, fade * 0.22);
+            DrawPlane(dc, mist, 930.0 * (0.3 + 0.7 * open) * pull, age * 0.34, -250.0, fade * 0.20);
+            DrawPlane(dc, rays, 1150.0 * (0.5 + 0.5 * open), age * 0.10, -250.0, fade * Clamp(0.26 * energy * energy, 0.0, 0.9));
+            DrawPlane(dc, goldRays, 900.0 * (0.5 + 0.5 * open), -age * 0.17 + 0.5, -250.0, fade * Clamp(0.26 * energy * energy, 0.0, 0.9));
+
+            DrawPlane(dc, assets.Tinted("core", cPrim, White), 760.0 * (0.8 + 0.25 * energy), 0.0, -60.0, fade * Clamp(0.26 * energy, 0.0, 0.7));
+            if (Formation == ArrayFormation.FiveElements) DrawElementLights(dc, assets, InnerDiscAngle(age, windUp), 0.8 * InnerDiscRadius * open, fade);
+            DrawShock(dc, assets, (age - 0.10) / 0.8, 900.0, cPrim, 0.9);
+            DrawShock(dc, assets, (age - _lock + 0.08) / 0.7, 1050.0, cGold, 0.8);
+            DrawShock(dc, assets, (age - _launch) / 0.7, 1700.0, cGold, 1.0);
+            DrawShock(dc, assets, (age - _launch - 0.12) / 0.8, 1500.0, cPrim, 0.9);
+        }
+
+        // The element trios turn with the pentagram, so both use the same speed.
+        private static double InnerDiscAngle(double age, double windUp) { return age * 0.16 + 1.5 * windUp * windUp * windUp; }
+
+        private void DrawElementLights(DrawingContext dc, ArrayAssets assets, double angle, double radius, double fade)
+        {
+            for (int i = 0; i < _defs.Count; i++)
+            {
+                if (_defs[i].Layer != 3) continue;
+                double a = _defs[i].Angle + angle;
+                double x = Math.Cos(a) * radius, y = Math.Sin(a) * radius, z = -40.0, sx, sy;
+                Rotate(ref x, ref y, ref z);
+                double p = Project(x, y, z, out sx, out sy);
+                DrawFlare(dc, assets.Tinted("core", _defs[i].Theme.RunePrimary, _defs[i].Theme.RunePrimary), sx, sy, 150.0 * p, 0.0, fade * 0.85);
+            }
+        }
+
+        private void DrawShock(DrawingContext dc, ArrayAssets assets, double t, double radius, Color c, double strength)
+        {
+            if (t <= 0.0 || t >= 1.0) return;
+            DrawPlane(dc, assets.Tinted("shock", c, c), 40.0 + radius * EaseOut(t), t, 0.0, strength * Math.Pow(1.0 - t, 1.3));
+        }
+
+        private void DrawSeal(DrawingContext dc, ArrayAssets assets, double age, double open, double fade, double energy, double windUp, BitmapSource core, BitmapSource goldCore)
+        {
+            Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
+            // The seal covers the hilts and holds the whole array together.
+            double sealR = 118.0 * open * (1.0 - 0.22 * windUp * windUp);
+            RadialGradientBrush pit = new RadialGradientBrush(Color.FromArgb((byte)(fade * 225), (byte)(cPrim.R * 0.10), (byte)(cPrim.G * 0.12), (byte)(cPrim.B * 0.10)), Color.FromArgb(0, 0, 0, 0));
+            pit.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(fade * 205), (byte)(cPrim.R * 0.07), (byte)(cPrim.G * 0.09), (byte)(cPrim.B * 0.07)), 0.80));
+            pit.Freeze();
+            double ox = 0.0, oy = 0.0, oz = 40.0, sx, sy;
+            Rotate(ref ox, ref oy, ref oz);
+            double p = Project(ox, oy, oz, out sx, out sy) * _sc;
+            dc.DrawEllipse(pit, null, new Point(sx, sy), sealR * p, sealR * p * _ct);
+            // Light from the core spills over the hilts and up the blades.
+            DrawPlane(dc, assets.Tinted("rays", cGold, White), 640.0 * open, age * 0.23, 30.0, fade * Clamp(0.24 * energy * energy, 0.0, 0.9));
+            DrawPlane(dc, goldCore, 430.0 * open, 0.0, 30.0, fade * (Formation == ArrayFormation.BaguaTiangang ? 0.5 : 1.0) * Clamp(0.22 * energy, 0.0, 1.0));
+            DrawPlane(dc, assets.Seal(Formation, Theme), sealR / ArrayAssets.DiscFill, age * 0.30 + 3.0 * windUp * windUp * windUp, 40.0, fade);
+            DrawPlane(dc, assets.Solid("dageng_rim", Deep(cPrim)), 1.24 * sealR / ArrayAssets.DiscFill, 0.0, 44.0, fade);
+            // The taiji must stay readable, so its core is much weaker.
+            double coreFade = fade * (Formation == ArrayFormation.BaguaTiangang ? 0.30 : 1.0);
+            DrawFlare(dc, core, sx, sy, 210.0 * (0.55 + 0.45 * energy), 0.0, coreFade * Clamp(0.45 * energy, 0.0, 1.0));
+            DrawFlare(dc, goldCore, sx, sy, 90.0 * (0.6 + 0.4 * energy), 0.0, coreFade * Clamp(0.50 * energy, 0.0, 1.0));
+
+            DrawMotes(dc, assets, age, fade, windUp, cPrim, cGold);
+        }
+
+        private void DrawForeground(DrawingContext dc, ArrayAssets assets, double age, double open, double fade, double energy, double windUp, double width, double height)
+        {
+            Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
+            BitmapSource core = assets.Tinted("core", cPrim, White), goldCore = assets.Tinted("core", cGold, White);
+            if (fade > 0.01)
+            {
+                if (Formation == ArrayFormation.HeavenCrown)
+                {
+                    double hx = 0.0, hy = 0.0, hz = WheelZ, px, py;
+                    Rotate(ref hx, ref hy, ref hz);
+                    Project(hx, hy, hz, out px, out py);
+                    double star = fade * (1.0 - 0.65 * Smooth((age - _lock - 0.2) / 1.0));
+                    DrawFlare(dc, core, px, py, 130.0 * (0.6 + 0.4 * energy), 0.0, star * 0.60);
+                    DrawFlare(dc, assets.Tinted("spark", cGold, White), px, py, 110.0 * (0.6 + 0.4 * energy), age * 0.3, star);
+                    DrawMotes(dc, assets, age, fade, windUp, cPrim, cGold);
+                }
+                else DrawSeal(dc, assets, age, open, fade, energy, windUp, core, goldCore);
+            }
+            double sparkFade = Clamp((age - _lock + 0.1) / 0.3, 0.0, 1.0) * Clamp(1.0 - (age - _launch) / 0.2, 0.0, 1.0);
+            if (sparkFade > 0.02)
+            {
+                DrawLightning(dc, assets, age, sparkFade, windUp, Formation == ArrayFormation.HeavenCrown ? cGold : cPrim);
+                if (Formation != ArrayFormation.HeavenCrown) DrawTipGlints(dc, assets, age, sparkFade);
+            }
+            DrawPetals(dc, assets, age, Clamp(age / 0.5, 0.0, 1.0) * Clamp((Duration - age) / 0.8, 0.0, 1.0));
+
+            // Impact flashes
+            double flash = Formation == ArrayFormation.HeavenCrown ? 0.30 * Pulse(age, 0.12, 0.35) + 0.38 * Pulse(age, _lock - 0.05, 0.50) + 0.30 * Pulse(age, _launch, 0.50)
+                : 0.40 * Pulse(age, 0.12, 0.35) + 0.25 * Pulse(age, _lock, 0.30) + 0.55 * Pulse(age, _launch, 0.42);
+            if (flash > 0.02)
+            {
+                DrawFlare(dc, core, _cx, _cy, 1250.0, 0.0, Clamp(flash, 0.0, 1.0));
+                DrawFlare(dc, goldCore, _cx, _cy, 800.0, 0.0, Clamp(flash * 0.8, 0.0, 1.0));
+            }
+        }
+
+        /// <summary>Sparks thrown outwards from the core and stretched along their path. The wind-up sucks them back in.</summary>
+        private void DrawMotes(DrawingContext dc, ArrayAssets assets, double age, double fade, double windUp, Color cPrim, Color cGold)
+        {
+            BitmapSource prim = assets.Tinted("streak", cPrim, White), gold = assets.Tinted("streak", cGold, White);
+            for (int i = 0; i < _motes.Count; i++)
+            {
+                Mote m = _motes[i];
+                double t = age * m.Speed * 0.55 + m.Phase;
+                t -= Math.Floor(t);
+                double alpha = fade * Math.Sin(Math.PI * t) * 0.9;
+                if (windUp > 0.0 && age < _launch) t = 1.0 - t;
+                double a = m.Angle + 0.5 * t + age * 0.12;
+                double r0 = 120.0 + 760.0 * t * t, r1 = r0 + (26.0 + 90.0 * t) * m.Size;
+                double x0, y0, x1, y1;
+                double ax = Math.Cos(a) * r0, ay = Math.Sin(a) * r0, az = r0 * m.Slope * 0.6;
+                Rotate(ref ax, ref ay, ref az);
+                Project(ax, ay, Math.Min(az, NearLimit), out x0, out y0);
+                ax = Math.Cos(a + 0.03) * r1; ay = Math.Sin(a + 0.03) * r1; az = r1 * m.Slope * 0.6;
+                Rotate(ref ax, ref ay, ref az);
+                double p = Project(ax, ay, Math.Min(az, NearLimit), out x1, out y1);
+                DrawBeam(dc, m.Gold ? gold : prim, x0, y0, x1, y1, 4.2 * m.Size * p * _sc, alpha);
+            }
+        }
+
+        /// <summary>Stretches a texture from A (left edge) to B (right edge).</summary>
+        private static void DrawBeam(DrawingContext dc, BitmapSource bmp, double x0, double y0, double x1, double y1, double halfWidth, double opacity)
+        {
+            double dx = (x1 - x0) * 0.5, dy = (y1 - y0) * 0.5;
+            double l = Math.Sqrt(dx * dx + dy * dy);
+            if (l < 0.5) return;
+            DrawSprite(dc, bmp, new Matrix(dx, dy, -dy / l * halfWidth, dx / l * halfWidth, (x0 + x1) * 0.5, (y0 + y1) * 0.5), opacity);
+        }
+
+        /// <summary>Bolts run from the seal along the blades and jump between neighbouring tips.</summary>
+        private void DrawLightning(DrawingContext dc, ArrayAssets assets, double age, double alpha, double windUp, Color glow)
+        {
+            BitmapSource[] bolts = assets.Bolts(glow);
+            int first = 0;
+            while (first < _drawn.Count && _drawn[first].Def.Layer == 0) first++;
+            int n = _drawn.Count - first;
+            if (bolts == null || n < 4) return;
+            int count = (Formation == ArrayFormation.HeavenCrown ? 3 : 9) + (int)(9.0 * windUp);
+            for (int b = 0; b < count; b++)
+            {
+                double phase = age / 0.26 + b * 0.617;
+                int seed = HashInt((int)Math.Floor(phase) * 97 + b * 7919);
+                double t = phase - Math.Floor(phase);
+                // Flicker: strike, short gap, weaker re-strike.
+                double a = alpha * (t < 0.45 ? 1.0 - t : (t < 0.55 ? 0.15 : 0.75 * (1.0 - t) / 0.45));
+                Drawn s = _drawn[first + seed % n];
+                double x0 = s.TipX, y0 = s.TipY, x1, y1;
+                if (b % 3 == 0) { x1 = s.HiltX; y1 = s.HiltY; }
                 else
                 {
-                    DrawMasterBaguaArchitecture(dc, cx, cy, arrayScale, age, ringFade, chargeFlash, cPrim, cSec, cWhite, sc);
-                }
-            }
-
-            // 4. Swirling Spirit Motes
-            DrawArrayMotes(dc, cx, cy, sc, age, openEase, launchT, ringFade);
-
-            // 5. High-Res Summoned Flying Swords
-            DrawBaguaOrFiveSwords(dc, cx, cy, sc, age, openEase, launchT, chargeFlash, sprites, allThemes);
-        }
-
-        // =========================================================================================
-        // FORMATION 1: MASTERWORK BAGUA TIANGANG ASTROLABE (高精八卦天罡剑阵)
-        // =========================================================================================
-        private void DrawMasterBaguaArchitecture(
-            DrawingContext dc, double cx, double cy, double arrayScale, double age,
-            double fade, double flash, Color cPrim, Color cSec, Color cWhite, double sc)
-        {
-            double rOuter = 348.0 * arrayScale * sc;
-            double rPlaque = 290.0 * arrayScale * sc;
-            double rMid = 234.0 * arrayScale * sc;
-            double rCorridor = 178.0 * arrayScale * sc;
-            double rInner = 118.0 * arrayScale * sc;
-
-            // Subtle translucent dark-jade sanctum disc inside outer ring so fine filigree pops even on pure white screens!
-            RadialGradientBrush disc = new RadialGradientBrush(
-                Color.FromArgb((byte)(fade * 58), 4, 18, 22),
-                Color.FromArgb((byte)(fade * 12), 4, 18, 22));
-            disc.Freeze();
-            dc.DrawEllipse(disc, null, new Point(cx, cy), rOuter, rOuter);
-
-            // Triple-Bezel Outer Celestial Astrolabe Ring with 72 Fine Degree Graduations!
-            DrawGlowRing(dc, cx, cy, rOuter, cPrim, cWhite, fade * 0.94, 3.0 * sc);
-            DrawGlowRing(dc, cx, cy, rOuter * 0.962, cSec, cWhite, fade * 0.78, 1.5 * sc);
-            DrawGlowRing(dc, cx, cy, rOuter * 0.918, cPrim, cWhite, fade * 0.65, 1.2 * sc);
-            DrawAstrolabeGraduations(dc, cx, cy, rOuter * 0.918, rOuter * 0.962, 72, age * 0.25, cSec, cWhite, fade * 0.85, sc);
-
-            // 8 Radial Celestial Meridian Spokes + Ornate Corner Cloud-Jewel Nodes
-            double baguaRot = age * 0.28;
-            Pen spokePen = new Pen(new SolidColorBrush(Color.FromArgb((byte)(fade * 88), cSec.R, cSec.G, cSec.B)), 1.3 * sc);
-            spokePen.Freeze();
-            for (int k = 0; k < 8; k++)
-            {
-                double a = baguaRot + k * Math.PI * 0.25 + Math.PI * 0.125;
-                dc.DrawLine(spokePen,
-                    new Point(cx + Math.Cos(a) * rMid, cy + Math.Sin(a) * rMid),
-                    new Point(cx + Math.Cos(a) * rOuter * 0.918, cy + Math.Sin(a) * rOuter * 0.918));
-                // Glowing meridian pearl at outer rim!
-                double px = cx + Math.Cos(a) * rOuter * 0.962;
-                double py = cy + Math.Sin(a) * rOuter * 0.962;
-                DrawMiniStar(dc, px, py, 9.0 * sc, 2.8 * sc, a, Color.FromArgb((byte)(fade * 245), cWhite.R, cWhite.G, cWhite.B), Color.FromArgb((byte)(fade * 130), cSec.R, cSec.G, cSec.B));
-            }
-
-            // 8 Sculpted Hexagonal Bagua Medallion Plaques framing each crisp Bagua Trigram (☰☱☲☳☴☵☶☷)!
-            DrawFramedBaguaPlaques(dc, cx, cy, rPlaque, baguaRot, cPrim, cSec, cWhite, fade * 0.95, sc);
-
-            // Mid Celestial Ring + Double-Bezel Counter-Rotating Sacred Octagram (双线精雕八芒星阵!)
-            DrawGlowRing(dc, cx, cy, rMid, cPrim, cWhite, fade * 0.92, 2.6 * sc);
-            DrawGlowRing(dc, cx, cy, rMid * 0.955, cSec, cWhite, fade * 0.55, 1.1 * sc);
-            double octRot = -age * 0.46;
-            DrawDoubleBezelPolygon(dc, cx, cy, rMid * 0.95, rMid * 0.895, 4, octRot, cPrim, cWhite, fade * 0.86, sc);
-            DrawDoubleBezelPolygon(dc, cx, cy, rMid * 0.95, rMid * 0.895, 4, octRot + Math.PI * 0.25, cSec, cWhite, fade * 0.86, sc);
-
-            // Glowing Star-Jewel Beacons at all 8 Octagram Tips!
-            for (int k = 0; k < 8; k++)
-            {
-                double a = octRot + k * Math.PI * 0.25;
-                double vx = cx + Math.Cos(a) * rMid * 0.95;
-                double vy = cy + Math.Sin(a) * rMid * 0.95;
-                DrawMiniStar(dc, vx, vy, 11.5 * sc, 3.2 * sc, a, Color.FromArgb((byte)(fade * 248), cWhite.R, cWhite.G, cWhite.B), Color.FromArgb((byte)(fade * 145), cSec.R, cSec.G, cSec.B));
-            }
-
-            // Inner Dotted Corridor Ring with 16 Orbiting Spirit Pearls + Ancient Seal Talisman Bars!
-            DrawGlowRing(dc, cx, cy, rCorridor, cSec, cWhite, fade * 0.45, 1.0 * sc);
-            DrawOrbitingPearlChain(dc, cx, cy, (rInner + rCorridor) * 0.5, 16, age * 0.72, cPrim, cSec, cWhite, fade * 0.82, sc);
-
-            // Inner Sanctum Double Ring + Sculpted Filled Luminous Yin-Yang Taiji Core (精细太极阴阳鱼!)
-            DrawGlowRing(dc, cx, cy, rInner, cSec, cWhite, fade * 0.92, 2.4 * sc);
-            DrawGlowRing(dc, cx, cy, rInner * 0.88, cPrim, cWhite, fade * 0.65, 1.2 * sc);
-            DrawSculptedTaijiCore(dc, cx, cy, rInner * 0.76, age * 1.10, cPrim, cSec, cWhite, fade * (0.90 + 0.10 * flash), sc);
-        }
-
-        // =========================================================================================
-        // FORMATION 2: MASTERWORK FIVE-ELEMENTS LOTUS SANCTUARY (高精五行圣剑大阵)
-        // =========================================================================================
-        private void DrawMasterFiveElementsArchitecture(
-            DrawingContext dc, double cx, double cy, double arrayScale, double age,
-            double fade, double flash, Dictionary<string, SwordTheme> allThemes, double sc)
-        {
-            double rCrown = 352.0 * arrayScale * sc;
-            double rOuter = 315.0 * arrayScale * sc;
-            double rMid = 224.0 * arrayScale * sc;
-            double rInner = 114.0 * arrayScale * sc;
-
-            Color cGold = Color.FromRgb(255, 224, 96);
-            Color cWhite = Color.FromRgb(252, 255, 250);
-
-            Color[] elemCols = new Color[5];
-            for (int i = 0; i < 5; i++)
-            {
-                string k = SwordTheme.AllKeys[i];
-                elemCols[i] = allThemes.ContainsKey(k) ? allThemes[k].RunePrimary : cGold;
-            }
-
-            // Subtle dark sanctuary disc for vivid contrast on white backgrounds
-            RadialGradientBrush disc = new RadialGradientBrush(
-                Color.FromArgb((byte)(fade * 56), 12, 14, 24),
-                Color.FromArgb((byte)(fade * 10), 12, 14, 24));
-            disc.Freeze();
-            dc.DrawEllipse(disc, null, new Point(cx, cy), rCrown, rCrown);
-
-            // 1. Ornate 10-Petal Geometric Celestial Lotus Crown (十瓣五行神莲外环)!
-            double lotusRot = -age * 0.24;
-            DrawCelestialLotusCrown(dc, cx, cy, rOuter * 0.92, rCrown, 10, lotusRot, elemCols, cWhite, fade * 0.88, sc);
-
-            // 2. Triple-Ring Golden Celestial Perimeter with 60 fine ticks
-            DrawGlowRing(dc, cx, cy, rOuter, cGold, cWhite, fade * 0.90, 2.6 * sc);
-            DrawGlowRing(dc, cx, cy, rOuter * 0.945, cGold, cWhite, fade * 0.55, 1.2 * sc);
-            DrawAstrolabeGraduations(dc, cx, cy, rOuter * 0.945, rOuter, 60, -age * 0.30, cGold, cWhite, fade * 0.72, sc);
-
-            // 3. Fractal Dual Pentagrams (Outer 5-Element Star + Outer Pentagon + Inner Inverted Miniature Pentagram!)
-            double pRot = age * 0.36;
-            Point[] verts = new Point[5];
-            Point[] innerVerts = new Point[5];
-            for (int i = 0; i < 5; i++)
-            {
-                double a = pRot - Math.PI * 0.5 + i * (2.0 * Math.PI / 5.0);
-                verts[i] = new Point(cx + Math.Cos(a) * rOuter * 0.92, cy + Math.Sin(a) * rOuter * 0.92);
-                double ai = a + Math.PI * 0.2;
-                innerVerts[i] = new Point(cx + Math.Cos(ai) * rMid * 0.68, cy + Math.Sin(ai) * rMid * 0.68);
-            }
-
-            // Outer glowing elemental pentagon rim
-            for (int i = 0; i < 5; i++)
-            {
-                int next = (i + 1) % 5;
-                DrawGradientGlowBeam(dc, verts[i], verts[next], elemCols[i], elemCols[next], cWhite, fade * 0.65, 2.0 * sc);
-            }
-            // Main 5-Element Sacred Star (double-bezel beams!)
-            for (int i = 0; i < 5; i++)
-            {
-                int j = (i + 2) % 5;
-                DrawGradientGlowBeam(dc, verts[i], verts[j], elemCols[i], elemCols[j], cWhite, fade * 0.94, 4.2 * sc);
-            }
-            // Inner counter-phase miniature golden pentagram
-            for (int i = 0; i < 5; i++)
-            {
-                int j = (i + 2) % 5;
-                DrawGradientGlowBeam(dc, innerVerts[i], innerVerts[j], elemCols[i], elemCols[j], cWhite, fade * 0.62, 1.8 * sc);
-            }
-
-            // 4. 5 Bespoke Intricate Elemental Medallion Crests at the 5 Vertices (木/火/雷/冰/金 专属纹章!)
-            for (int i = 0; i < 5; i++)
-            {
-                DrawElementalMedallion(dc, verts[i].X, verts[i].Y, 32.0 * arrayScale * sc, i, elemCols[i], cWhite, age, fade * 0.96, sc);
-            }
-
-            // 5. Mid & Inner Golden Sanctum Rings + Sculpted Golden-White Taiji Core
-            DrawGlowRing(dc, cx, cy, rMid, cGold, cWhite, fade * 0.78, 2.0 * sc);
-            DrawOrbitingPearlChain(dc, cx, cy, (rInner + rMid * 0.72) * 0.5, 15, -age * 0.85, cGold, cGold, cWhite, fade * 0.75, sc);
-            DrawGlowRing(dc, cx, cy, rInner, cGold, cWhite, fade * 0.90, 2.2 * sc);
-            DrawSculptedTaijiCore(dc, cx, cy, rInner * 0.72, age * 1.15, cGold, Color.FromRgb(120, 255, 225), cWhite, fade * (0.90 + 0.10 * flash), sc);
-        }
-
-        // =========================================================================================
-        // FORMATION 3: 《凡人修仙传》大庚剑阵 · 七十二口青竹蜂云剑 + 辟邪金雷 + 紫色落花瓣!
-        //   Faithfully crafted from the iconic Han Li Da Geng Sword Array reference:
-        //   - 72 elongated crystalline Qingzhu blades fanning radially outward in 3 3D depth layers (24+24+24=72!)
-        //   - Dynamic crackling golden Bixie Divine Lightning webs bridging adjacent blades across the corona
-        //   - Sweeping golden Gengjin sword-qi filaments & billowing emerald spirit mist
-        //   - Iconic concentric DOUBLE GOLDEN ANCIENT SEAL-SCRIPT RUNE RINGS (金色上古篆文阵环)
-        //   - Dense 72-spoke GOLDEN NEEDLE SUN-IRIS (72道密集金丝剑轮) around emerald central sanctum
-        //   - Tumbling luminous purple-violet flower petals drifting across the entire screen!
-        // =========================================================================================
-        private void DrawDaGeng72SwordsArray(
-            DrawingContext dc, double cx, double cy, double sc, double age,
-            Dictionary<string, BitmapSource> arrayBlades, Dictionary<string, BitmapSource> sprites, Dictionary<string, SwordTheme> allThemes)
-        {
-            BitmapSource bladeBmp = null;
-            if (!arrayBlades.TryGetValue(Theme.Key, out bladeBmp))
-            {
-                if (!sprites.TryGetValue(Theme.Key, out bladeBmp) && sprites.Count > 0)
-                {
-                    foreach (BitmapSource v in sprites.Values) { bladeBmp = v; break; }
-                }
-            }
-            if (bladeBmp == null) return;
-
-            double openT = Clamp(age / 0.85, 0.0, 1.0);
-            double openEase = 1.0 - Math.Pow(1.0 - openT, 3.0);
-            double launchStart = 4.35;
-            double launchT = Clamp((age - launchStart) / (Duration - launchStart), 0.0, 1.0);
-            double chargeFlash = 0.0;
-            if (age >= launchStart - 0.35 && age <= launchStart + 0.28)
-            {
-                chargeFlash = Math.Sin(((age - (launchStart - 0.35)) / 0.63) * Math.PI);
-            }
-            double masterFade = (age < 0.28) ? (age / 0.28) : ((age > launchStart + 0.65) ? Clamp(1.0 - (age - (launchStart + 0.65)) / 1.20, 0.0, 1.0) : 1.0);
-
-            Color cJade = Theme.RunePrimary;
-            Color cGold = Color.FromRgb(255, 218, 86);
-            Color cGoldHot = Color.FromRgb(255, 248, 195);
-            Color cGoldDeep = Color.FromRgb(235, 165, 28);
-            Color cWhite = Color.FromRgb(250, 255, 253);
-
-            // 1. DEEP ATMOSPHERIC EMERALD-GOLD CORONA HALO (gives authentic cinematic depth!)
-            if (masterFade > 0.02)
-            {
-                double rAmb = 580.0 * openEase * sc;
-                RadialGradientBrush amb = new RadialGradientBrush(
-                    Color.FromArgb((byte)(masterFade * (95 + 65 * chargeFlash)), cJade.R, cJade.G, cJade.B),
-                    Color.FromArgb(0, cJade.R, cJade.G, cJade.B));
-                amb.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(masterFade * 62), 6, 42, 32), 0.34));
-                amb.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(masterFade * 36), cJade.R, cJade.G, cJade.B), 0.62));
-                amb.Freeze();
-                dc.DrawEllipse(amb, null, new Point(cx, cy), rAmb, rAmb);
-            }
-
-            // 2. IGNITION & FINALE SHOCKWAVES
-            if (age < 0.95)
-            {
-                double st = age / 0.95;
-                double se = 1.0 - Math.Pow(1.0 - st, 3.0);
-                double sf = Math.Pow(1.0 - st, 1.6);
-                DrawGlowRing(dc, cx, cy, (30.0 + 590.0 * se) * sc, cGold, cGoldHot, sf * 0.92, 9.0 * (1.0 - 0.6 * st) * sc);
-                DrawGlowRing(dc, cx, cy, (18.0 + 460.0 * se) * sc, cJade, cWhite, sf * 0.85, 11.0 * (1.0 - 0.6 * st) * sc);
-            }
-            if (age > launchStart - 0.05 && age < launchStart + 1.05)
-            {
-                double st = (age - (launchStart - 0.05)) / 1.10;
-                double se = 1.0 - Math.Pow(1.0 - st, 2.6);
-                double sf = Math.Pow(1.0 - st, 1.4);
-                DrawGlowRing(dc, cx, cy, (50.0 + 780.0 * se) * sc, cGold, cGoldHot, sf, 14.0 * (1.0 - 0.6 * st) * sc);
-            }
-
-            // 3. 72 口青竹蜂云剑 — THREE 3D DEPTH CORONAS OF LONG RADIANT CRYSTAL BLADES (24 + 24 + 24 = 72!)
-            //    Drawn back-to-front for breathtaking anime 3D depth parallax!
-            //    Tier 3 (Deep Background, 24 blades): offset +3.75 deg, L=285, W=40, baseR=86 -> tip=371, alpha=0.52
-            //    Tier 2 (Mid Depth,       24 blades): offset +7.50 deg, L=368, W=48, baseR=98 -> tip=466, alpha=0.76
-            //    Tier 1 (Foreground Hero, 24 blades): offset  0.00 deg, L=455, W=58, baseR=112-> tip=567, alpha=1.00
-            DrawDaGengBladeLayer(dc, bladeBmp, cx, cy, sc, age, launchStart, 24, 3.75, 0.035, 86.0, 285.0, 40.0, 0.54, 0.06, 0.00, 920.0, chargeFlash, cJade, cGoldHot);
-            DrawDaGengBladeLayer(dc, bladeBmp, cx, cy, sc, age, launchStart, 24, 7.50, -0.048, 98.0, 368.0, 48.0, 0.78, 0.14, 0.08, 1080.0, chargeFlash, cJade, cGoldHot);
-
-            // Crackling Golden Bixie Lightning Web #1 (behind foreground hero blades, weaving mid-corona!)
-            if (masterFade > 0.05 && launchT < 0.45)
-            {
-                double lFade = masterFade * openEase * (1.0 - launchT / 0.45);
-                DrawGoldenLightningWeb(dc, cx, cy, 255.0 * openEase * sc, 24, age * 0.04 - 0.1, age, lFade * (0.85 + 0.35 * chargeFlash), cGold, cGoldHot, sc, 11);
-            }
-
-            // Foreground Towering 24 Hero 青竹蜂云剑!
-            DrawDaGengBladeLayer(dc, bladeBmp, cx, cy, sc, age, launchStart, 24, 0.00, 0.058, 112.0, 458.0, 58.0, 1.00, 0.22, 0.16, 1260.0, chargeFlash, cJade, cGoldHot);
-
-            // Crackling Golden Bixie Lightning Web #2 & Sweeping Golden Gengjin Sword-Qi Arcs across foreground blades!
-            if (masterFade > 0.05 && launchT < 0.50)
-            {
-                double lFade = masterFade * openEase * (1.0 - launchT / 0.50);
-                DrawGoldenLightningWeb(dc, cx, cy, 378.0 * openEase * sc, 24, age * 0.058, age, lFade * (0.95 + 0.40 * chargeFlash), cGold, cGoldHot, sc, 37);
-                DrawSweepingGoldenFilaments(dc, cx, cy, 430.0 * openEase * sc, age, lFade * 0.88, cGoldDeep, cGoldHot, sc);
-            }
-
-            // 4. ICONIC CENTRAL GOLDEN RUNE RING + BILLOWING EMERALD SPIRIT MIST + 72-SPOKE GOLDEN SUN-IRIS CORE!
-            //    Drawn cleanly ON TOP of the 72 blade hilts (exact layering of the reference frame!)
-            if (masterFade > 0.02)
-            {
-                double coreScale = openEase * (1.0 + 0.12 * Math.Pow(launchT, 2.0));
-                double rGoldOut = 172.0 * coreScale * sc;
-                double rGoldMid = 152.0 * coreScale * sc;
-                double rGoldIn  = 106.0 * coreScale * sc;
-                double rIrisIn  = 42.0 * coreScale * sc;
-
-                // 4a. Billowing Translucent Emerald Spirit-Mist Clouds (青冥灵雾) swirling inside the golden ring!
-                DrawEmeraldSpiritMist(dc, cx, cy, rGoldIn * 0.92, rGoldOut * 1.02, age, masterFade * 0.92, cJade, sc);
-
-                // 4b. Dark Translucent Inner Sanctuary Backdrop behind the 72 golden sun-iris spokes for blazing contrast!
-                RadialGradientBrush centerBg = new RadialGradientBrush(
-                    Color.FromArgb((byte)(masterFade * 195), 4, 20, 14),
-                    Color.FromArgb((byte)(masterFade * 115), 6, 32, 22));
-                centerBg.Freeze();
-                dc.DrawEllipse(centerBg, null, new Point(cx, cy), rGoldIn * 1.02, rGoldIn * 1.02);
-
-                // 4c. DENSE 72-SPOKE GOLDEN NEEDLE SUN-IRIS (72道密集金丝太阳剑轮 — exact centerpiece of the reference!)
-                DrawDenseGoldenSunIris(dc, cx, cy, rIrisIn, rGoldIn * 0.96, 72, age * 0.20, cGold, cGoldHot, masterFade * (0.94 + 0.06 * chargeFlash), sc);
-
-                // 4d. DOUBLE GOLDEN ANCIENT SEAL-SCRIPT RUNE RINGS (金色上古篆文双阵环!)
-                DrawGlowRing(dc, cx, cy, rGoldOut, cGold, cGoldHot, masterFade * 0.98, 2.8 * sc);
-                DrawGlowRing(dc, cx, cy, rGoldMid, cGoldDeep, cGoldHot, masterFade * 0.84, 1.5 * sc);
-                DrawGlowRing(dc, cx, cy, rGoldIn,  cGold, cGoldHot, masterFade * 0.92, 2.2 * sc);
-
-                // 32 Glowing Ancient Golden Seal-Script Runes etched around the golden outer track!
-                DrawAncientGoldenSealRunes(dc, cx, cy, (rGoldMid + rGoldOut) * 0.5, 32, -age * 0.24, cGold, cGoldHot, masterFade * 0.95, sc);
-
-                // 12 Glowing Golden Inner Talisman Pillars bridging inner gold ring & middle gold ring!
-                DrawGoldenBridgePillars(dc, cx, cy, rGoldIn, rGoldMid, 12, age * 0.30, cGold, cGoldHot, masterFade * 0.90, sc);
-
-                // 4e. Central Glowing Emerald Double Sanctum Core (中心青玉光环!)
-                SolidColorBrush coreDisc = new SolidColorBrush(Color.FromArgb((byte)(masterFade * 215), 3, 24, 17));
-                coreDisc.Freeze();
-                dc.DrawEllipse(coreDisc, null, new Point(cx, cy), rIrisIn, rIrisIn);
-                DrawGlowRing(dc, cx, cy, rIrisIn, cJade, cWhite, masterFade * 0.98, 2.6 * sc);
-                DrawGlowRing(dc, cx, cy, rIrisIn * 0.72, cJade, cWhite, masterFade * 0.78, 1.4 * sc);
-
-                // Subtle vertical golden-emerald spirit aura pillar at very heart
-                RadialGradientBrush heartGlow = new RadialGradientBrush(
-                    Color.FromArgb((byte)(masterFade * (195 + 55 * chargeFlash)), cWhite.R, cWhite.G, cWhite.B),
-                    Color.FromArgb(0, cJade.R, cJade.G, cJade.B));
-                heartGlow.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(masterFade * 155), cJade.R, cJade.G, cJade.B), 0.45));
-                heartGlow.Freeze();
-                dc.DrawEllipse(heartGlow, null, new Point(cx, cy), rIrisIn * 0.62, rIrisIn * 0.62);
-            }
-
-            // 5. SWIRLING SPIRIT EMBERS + FLOATING TUMBLING PURPLE-VIOLET FLOWER PETALS (紫色落花瓣与灵尘!)
-            DrawArrayMotes(dc, cx, cy, sc, age, openEase, launchT, masterFade);
-            DrawFloatingPetals(dc, cx, cy, sc, age, masterFade);
-        }
-
-        private void DrawDaGengBladeLayer(
-            DrawingContext dc, BitmapSource bladeBmp, double cx, double cy, double sc,
-            double age, double launchStart, int count, double angleOffsetDeg, double rotSpeed,
-            double baseHiltR, double bladeLen, double bladeW, double baseOpacity,
-            double appearDelay, double launchDelay, double launchMaxDist, double chargeFlash,
-            Color cJade, Color cGoldHot)
-        {
-            double lT = Clamp((age - (launchStart + launchDelay)) / (Duration - launchStart), 0.0, 1.0);
-            double lDist = ComputeStaggeredLaunch(lT, launchMaxDist);
-            double launchFade = (lT > 0.65) ? Clamp(1.0 - (lT - 0.65) / 0.35, 0.0, 1.0) : 1.0;
-            if (launchFade <= 0.02) return;
-
-            for (int k = 0; k < count; k++)
-            {
-                // Staggered blossoming domino burst from the central golden ring!
-                double appearAt = appearDelay + (k % 12) * 0.032 + (k / 12) * 0.04;
-                if (age < appearAt) continue;
-                double aT = Clamp((age - appearAt) / 0.36, 0.0, 1.0);
-                double aEase = 1.0 - Math.Pow(1.0 - aT, 3.0);
-
-                double ang = (angleOffsetDeg * Math.PI / 180.0) + age * rotSpeed + k * (2.0 * Math.PI / count);
-                double breathe = (lT <= 0.0) ? Math.Sin(age * 3.2 + k * 0.85) * 9.0 : 0.0;
-
-                // During Act I blossoming, blades shoot outward radially from the golden ring!
-                double curLen = bladeLen * (0.32 + 0.68 * aEase) * (1.0 + 0.08 * chargeFlash) * sc;
-                double curW = bladeW * (0.75 + 0.25 * aEase) * (1.0 + 0.10 * chargeFlash) * sc;
-                double hiltR = (baseHiltR * (0.45 + 0.55 * aEase) + breathe + lDist) * sc;
-                double centerR = hiltR + curLen * 0.46;
-
-                double ux = Math.Cos(ang), uy = Math.Sin(ang);
-                double sx = cx + ux * centerR;
-                double sy = cy + uy * centerR;
-                double opacity = baseOpacity * aEase * launchFade;
-
-                // During Act III launch finale, add blazing comet tail behind each launching Qingzhu blade!
-                if (lT > 0.12)
-                {
-                    double tLen = Math.Min(380.0, 80.0 + lDist * 0.55) * sc;
-                    double hx = cx + ux * hiltR;
-                    double hy = cy + uy * hiltR;
-                    DrawLaunchComet(dc, hx, hy, ux, uy, tLen, cJade, cGoldHot, opacity * 0.90, curW * 0.26);
-                }
-
-                // Draw elongated crystalline blade pointing radially OUTWARD (tip at top of sprite -> rot = angDeg + 90!)
-                if (opacity < 0.98) dc.PushOpacity(opacity);
-                dc.PushTransform(new RotateTransform(ang * 180.0 / Math.PI + 90.0, sx, sy));
-                dc.DrawImage(bladeBmp, new Rect(sx - curW * 0.5, sy - curLen * 0.5, curW, curLen));
-                dc.Pop();
-                if (opacity < 0.98) dc.Pop();
-            }
-        }
-
-        private static void DrawEmeraldSpiritMist(DrawingContext dc, double cx, double cy, double rIn, double rOut, double age, double alpha, Color cJade, double sc)
-        {
-            if (alpha <= 0.02) return;
-            // Continuous soft emerald cloud ring softly veiling the sword hilts so the golden runes glow cinematically!
-            Pen pCloud = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 86), cJade.R, cJade.G, cJade.B)), (rOut - rIn) * 1.15);
-            pCloud.Freeze();
-            dc.DrawEllipse(null, pCloud, new Point(cx, cy), (rIn + rOut) * 0.5, (rIn + rOut) * 0.5);
-
-            const int puffs = 18;
-            double rMid = (rIn + rOut) * 0.5;
-            double puffR = (rOut - rIn) * 1.05;
-            for (int i = 0; i < puffs; i++)
-            {
-                double dir = (i % 2 == 0) ? 1.0 : -1.0;
-                double a = age * 0.34 * dir + i * (2.0 * Math.PI / puffs);
-                double wobble = Math.Sin(age * 2.1 + i * 1.3) * 16.0 * sc;
-                double px = cx + Math.Cos(a) * (rMid + wobble);
-                double py = cy + Math.Sin(a) * (rMid + wobble);
-                double pr = puffR * (0.82 + 0.32 * Math.Sin(age * 2.7 + i));
-                byte peakA = (byte)(alpha * ((i % 2 == 0) ? 115 : 82));
-                Color mc = (i % 3 == 0) ? Color.FromRgb(115, 255, 205) : cJade;
-                RadialGradientBrush mist = new RadialGradientBrush(
-                    Color.FromArgb(peakA, mc.R, mc.G, mc.B),
-                    Color.FromArgb(0, mc.R, mc.G, mc.B));
-                mist.Freeze();
-                dc.DrawEllipse(mist, null, new Point(px, py), pr, pr);
-            }
-        }
-
-        private static void DrawDenseGoldenSunIris(DrawingContext dc, double cx, double cy, double rIn, double rOut, int spokes, double rotRad, Color cGold, Color cGoldHot, double alpha, double sc)
-        {
-            if (alpha <= 0.02) return;
-            // Subtle warm golden backing glow under the 72 spokes
-            RadialGradientBrush bg = new RadialGradientBrush(
-                Color.FromArgb((byte)(alpha * 95), cGold.R, cGold.G, cGold.B),
-                Color.FromArgb(0, cGold.R, cGold.G, cGold.B));
-            bg.Freeze();
-            dc.DrawEllipse(bg, null, new Point(cx, cy), rOut * 1.05, rOut * 1.05);
-
-            Pen pGlow = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 145), cGold.R, cGold.G, cGold.B)), 2.4 * sc); pGlow.Freeze();
-            Pen pCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 238), cGoldHot.R, cGoldHot.G, cGoldHot.B)), 1.0 * sc); pCore.Freeze();
-            for (int i = 0; i < spokes; i++)
-            {
-                double a = rotRad + i * (2.0 * Math.PI / spokes);
-                double ca = Math.Cos(a), sa = Math.Sin(a);
-                double ro = (i % 2 == 0) ? rOut : (rOut * 0.92);
-                Point p0 = new Point(cx + ca * rIn, cy + sa * rIn);
-                Point p1 = new Point(cx + ca * ro, cy + sa * ro);
-                dc.DrawLine(pGlow, p0, p1);
-                dc.DrawLine(pCore, p0, p1);
-            }
-        }
-
-        private static void DrawAncientGoldenSealRunes(DrawingContext dc, double cx, double cy, double radius, int count, double rotRad, Color cGold, Color cGoldHot, double alpha, double sc)
-        {
-            if (alpha <= 0.02) return;
-            Pen pGlow = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 135), cGold.R, cGold.G, cGold.B)), 3.2 * sc);
-            pGlow.StartLineCap = PenLineCap.Round; pGlow.EndLineCap = PenLineCap.Round; pGlow.Freeze();
-            Pen pCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 242), cGoldHot.R, cGoldHot.G, cGoldHot.B)), 1.25 * sc);
-            pCore.StartLineCap = PenLineCap.Round; pCore.EndLineCap = PenLineCap.Round; pCore.Freeze();
-
-            double s = 6.2 * sc;
-            for (int i = 0; i < count; i++)
-            {
-                double a = rotRad + i * (2.0 * Math.PI / count);
-                double rx = Math.Cos(a), ry = Math.Sin(a);
-                double tx = -ry, ty = rx;
-                double bx = cx + rx * radius;
-                double by = cy + ry * radius;
-
-                // 6 distinct geometric Xianxia Seal-Script Talisman patterns (上古篆文阵符!)
-                int kind = i % 6;
-                StreamGeometry sg = new StreamGeometry();
-                using (StreamGeometryContext sgc = sg.Open())
-                {
-                    if (kind == 0)
+                    double best = double.MaxValue;
+                    x1 = x0; y1 = y0;
+                    for (int i = first; i < _drawn.Count; i++)
                     {
-                        sgc.BeginFigure(new Point(bx - tx * s - rx * s, by - ty * s - ry * s), false, false);
-                        sgc.LineTo(new Point(bx + tx * s - rx * s, by + ty * s - ry * s), true, true);
-                        sgc.BeginFigure(new Point(bx - rx * s, by - ry * s), false, false);
-                        sgc.LineTo(new Point(bx + rx * s, by + ry * s), true, true);
-                        sgc.BeginFigure(new Point(bx - tx * s * 0.7 + rx * s * 0.5, by - ty * s * 0.7 + ry * s * 0.5), false, false);
-                        sgc.LineTo(new Point(bx + tx * s * 0.7 + rx * s * 0.5, by + ty * s * 0.7 + ry * s * 0.5), true, true);
-                    }
-                    else if (kind == 1)
-                    {
-                        sgc.BeginFigure(new Point(bx - tx * s + rx * s, by - ty * s + ry * s), false, false);
-                        sgc.LineTo(new Point(bx - tx * s - rx * s, by - ty * s - ry * s), true, true);
-                        sgc.LineTo(new Point(bx + tx * s - rx * s, by + ty * s - ry * s), true, true);
-                        sgc.LineTo(new Point(bx + tx * s + rx * s, by + ty * s + ry * s), true, true);
-                        sgc.BeginFigure(new Point(bx - tx * s * 0.6, by - ty * s * 0.6), false, false);
-                        sgc.LineTo(new Point(bx + tx * s * 0.6, by + ty * s * 0.6), true, true);
-                    }
-                    else if (kind == 2)
-                    {
-                        sgc.BeginFigure(new Point(bx + rx * s, by + ry * s), false, false);
-                        sgc.LineTo(new Point(bx - tx * s, by - ty * s), true, true);
-                        sgc.LineTo(new Point(bx + tx * s, by + ty * s), true, true);
-                        sgc.LineTo(new Point(bx - rx * s, by - ry * s), true, true);
-                    }
-                    else if (kind == 3)
-                    {
-                        sgc.BeginFigure(new Point(bx - tx * s * 0.8 - rx * s, by - ty * s * 0.8 - ry * s), false, false);
-                        sgc.LineTo(new Point(bx - tx * s * 0.8 + rx * s, by - ty * s * 0.8 + ry * s), true, true);
-                        sgc.BeginFigure(new Point(bx + tx * s * 0.8 - rx * s, by + ty * s * 0.8 - ry * s), false, false);
-                        sgc.LineTo(new Point(bx + tx * s * 0.8 + rx * s, by + ty * s * 0.8 + ry * s), true, true);
-                        sgc.BeginFigure(new Point(bx - tx * s * 0.8, by - ty * s * 0.8), false, false);
-                        sgc.LineTo(new Point(bx + tx * s * 0.8, by + ty * s * 0.8), true, true);
-                    }
-                    else if (kind == 4)
-                    {
-                        sgc.BeginFigure(new Point(bx - tx * s, by - ty * s), false, false);
-                        sgc.LineTo(new Point(bx + rx * s, by + ry * s), true, true);
-                        sgc.LineTo(new Point(bx + tx * s, by + ty * s), true, true);
-                        sgc.BeginFigure(new Point(bx - rx * s, by - ry * s), false, false);
-                        sgc.LineTo(new Point(bx + rx * s * 0.7, by + ry * s * 0.7), true, true);
-                    }
-                    else
-                    {
-                        sgc.BeginFigure(new Point(bx - tx * s + rx * s * 0.7, by - ty * s + ry * s * 0.7), false, false);
-                        sgc.LineTo(new Point(bx + tx * s + rx * s * 0.7, by + ty * s + ry * s * 0.7), true, true);
-                        sgc.BeginFigure(new Point(bx - tx * s - rx * s * 0.7, by - ty * s - ry * s * 0.7), false, false);
-                        sgc.LineTo(new Point(bx + tx * s - rx * s * 0.7, by + ty * s - ry * s * 0.7), true, true);
-                        sgc.BeginFigure(new Point(bx - tx * s * 0.5 + rx * s * 0.7, by - ty * s * 0.5 + ry * s * 0.7), false, false);
-                        sgc.LineTo(new Point(bx + tx * s * 0.5 - rx * s * 0.7, by + ty * s * 0.5 - ry * s * 0.7), true, true);
+                        double ex = _drawn[i].TipX - x0, ey = _drawn[i].TipY - y0;
+                        double d = Math.Sqrt(ex * ex + ey * ey) / _sc;
+                        if (d > 150.0 && d < best) { best = d; x1 = _drawn[i].TipX; y1 = _drawn[i].TipY; }
                     }
                 }
-                sg.Freeze();
-                dc.DrawGeometry(null, pGlow, sg);
-                dc.DrawGeometry(null, pCore, sg);
+                double len = Math.Sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+                double thick = Clamp(len * 0.20, 34.0 * _sc, 74.0 * _sc) * (Formation == ArrayFormation.HeavenCrown ? 0.6 : 1.0);
+                DrawBeam(dc, bolts[(seed / 7) % bolts.Length], x0, y0, x1, y1, (seed & 1) == 0 ? thick : -thick, a);
             }
         }
 
-        private static void DrawGoldenBridgePillars(DrawingContext dc, double cx, double cy, double rIn, double rOut, int count, double rotRad, Color cGold, Color cGoldHot, double alpha, double sc)
+        /// <summary>A sweep of light runs around the array and flashes on each tip it passes.</summary>
+        private void DrawTipGlints(DrawingContext dc, ArrayAssets assets, double age, double alpha)
         {
-            if (alpha <= 0.02) return;
-            Pen pGlow = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 145), cGold.R, cGold.G, cGold.B)), 4.6 * sc); pGlow.Freeze();
-            Pen pCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 242), cGoldHot.R, cGoldHot.G, cGoldHot.B)), 1.6 * sc); pCore.Freeze();
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < _drawn.Count; i++)
             {
-                double a = rotRad + i * (2.0 * Math.PI / count);
-                double ca = Math.Cos(a), sa = Math.Sin(a);
-                Point p0 = new Point(cx + ca * rIn, cy + sa * rIn);
-                Point p1 = new Point(cx + ca * rOut, cy + sa * rOut);
-                dc.DrawLine(pGlow, p0, p1);
-                dc.DrawLine(pCore, p0, p1);
-                DrawMiniStar(dc, p1.X, p1.Y, 6.5 * sc, 2.0 * sc, a,
-                    Color.FromArgb((byte)(alpha * 248), cGoldHot.R, cGoldHot.G, cGoldHot.B),
-                    Color.FromArgb((byte)(alpha * 145), cGold.R, cGold.G, cGold.B));
+                Drawn s = _drawn[i];
+                if (s.Def.Layer < 2) continue;
+                double ang = Math.Atan2(s.TipY - _cy, s.TipX - _cx);
+                double g = Math.Pow(Math.Max(0.0, Math.Cos((ang - age * 4.2) * 0.5)), 22.0);
+                if (g > 0.05) DrawFlare(dc, assets.Tinted("spark", s.Def.Theme.RunePrimary, White), s.TipX, s.TipY, 70.0 * s.Scale, 0.0, alpha * g);
             }
         }
 
-        private static void DrawGoldenLightningWeb(DrawingContext dc, double cx, double cy, double radius, int nodes, double rotRad, double age, double alpha, Color cGold, Color cGoldHot, double sc, int seedSalt)
+        private void DrawPetals(DrawingContext dc, ArrayAssets assets, double age, double fade)
         {
-            if (alpha <= 0.03 || radius < 20.0) return;
-            // Flicker crisp ultra-fine branched golden lightning ~13 times/sec (辟邪神雷细密金雷网!)
-            int tick = (int)(age * 13.0) + seedSalt * 17;
-
-            Pen pHaze = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 52), cGold.R, cGold.G, cGold.B)), 8.5 * sc);
-            pHaze.StartLineCap = PenLineCap.Round; pHaze.EndLineCap = PenLineCap.Round; pHaze.Freeze();
-            Pen pGlow = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 128), cGold.R, cGold.G, cGold.B)), 3.0 * sc);
-            pGlow.StartLineCap = PenLineCap.Round; pGlow.EndLineCap = PenLineCap.Round; pGlow.Freeze();
-            Pen pCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 238), cGoldHot.R, cGoldHot.G, cGoldHot.B)), 0.95 * sc);
-            pCore.StartLineCap = PenLineCap.Round; pCore.EndLineCap = PenLineCap.Round; pCore.Freeze();
-            Pen pBranch = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 155), cGoldHot.R, cGoldHot.G, cGoldHot.B)), 0.75 * sc);
-            pBranch.StartLineCap = PenLineCap.Round; pBranch.EndLineCap = PenLineCap.Round; pBranch.Freeze();
-
-            StreamGeometry sgMain = new StreamGeometry();
-            StreamGeometry sgFork = new StreamGeometry();
-            List<Point> sparkHits = new List<Point>(16);
-
-            using (StreamGeometryContext sgc = sgMain.Open())
-            using (StreamGeometryContext fgc = sgFork.Open())
-            {
-                for (int i = 0; i < nodes; i++)
-                {
-                    int h = HashInt(i * 31 + tick * 13 + seedSalt);
-                    if ((h & 7) < 2) continue;
-
-                    double a0 = rotRad + i * (2.0 * Math.PI / nodes);
-                    double a1 = rotRad + ((i + 1) % nodes) * (2.0 * Math.PI / nodes);
-                    double r0 = radius * (0.86 + ((h >> 3) & 15) * 0.020);
-                    double r1 = radius * (0.86 + ((h >> 7) & 15) * 0.020);
-                    Point p0 = new Point(cx + Math.Cos(a0) * r0, cy + Math.Sin(a0) * r0);
-                    Point p1 = new Point(cx + Math.Cos(a1) * r1, cy + Math.Sin(a1) * r1);
-                    double dx = p1.X - p0.X, dy = p1.Y - p0.Y;
-                    double nx = -dy, ny = dx;
-
-                    if ((h & 15) == 3) sparkHits.Add(p0);
-
-                    sgc.BeginFigure(p0, false, false);
-                    const int segs = 9; // fine realistic lightning micro-jags!
-                    for (int s = 1; s < segs; s++)
-                    {
-                        double t = s / (double)segs;
-                        int hs = HashInt(h + s * 97);
-                        double env = Math.Sin(t * Math.PI);
-                        double jitter = (((hs & 255) / 255.0) - 0.5) * 0.42 * env;
-                        Point pm = new Point(p0.X + dx * t + nx * jitter, p0.Y + dy * t + ny * jitter);
-                        sgc.LineTo(pm, true, true);
-
-                        // Occasional delicate forked micro-tendril branching off the golden arc!
-                        if ((s == 4 || s == 6) && ((hs >> 8) & 3) == 0)
-                        {
-                            double bDir = (((hs >> 10) & 1) == 0) ? 1.0 : -1.0;
-                            double bx1 = pm.X + nx * bDir * 0.14 + dx * 0.08;
-                            double by1 = pm.Y + ny * bDir * 0.14 + dy * 0.08;
-                            double bx2 = bx1 + nx * bDir * 0.12 - dy * 0.06;
-                            double by2 = by1 + ny * bDir * 0.12 + dx * 0.06;
-                            fgc.BeginFigure(pm, false, false);
-                            fgc.LineTo(new Point(bx1, by1), true, true);
-                            fgc.LineTo(new Point(bx2, by2), true, true);
-                        }
-                    }
-                    sgc.LineTo(p1, true, true);
-                }
-            }
-            sgMain.Freeze();
-            sgFork.Freeze();
-            dc.DrawGeometry(null, pHaze, sgMain);
-            dc.DrawGeometry(null, pGlow, sgMain);
-            dc.DrawGeometry(null, pCore, sgMain);
-            dc.DrawGeometry(null, pBranch, sgFork);
-
-            // Bright electric golden-white contact sparks where lightning arcs strike the blades!
-            for (int i = 0; i < sparkHits.Count; i++)
-            {
-                DrawMiniStar(dc, sparkHits[i].X, sparkHits[i].Y, 7.5 * sc, 2.0 * sc, age * 6.0 + i,
-                    Color.FromArgb((byte)(alpha * 245), cGoldHot.R, cGoldHot.G, cGoldHot.B),
-                    Color.FromArgb((byte)(alpha * 140), cGold.R, cGold.G, cGold.B));
-            }
-        }
-
-        private static void DrawSweepingGoldenFilaments(DrawingContext dc, double cx, double cy, double maxR, double age, double alpha, Color cGoldDeep, Color cGoldHot, double sc)
-        {
-            if (alpha <= 0.03) return;
-            // 6 feathered luminous golden Gengjin qi streaks sweeping dramatically across the outer blade corona!
-            for (int i = 0; i < 6; i++)
-            {
-                double baseA = age * 0.24 + i * (Math.PI / 3.0);
-                const int steps = 18;
-                Point[] pts = new Point[steps + 1];
-                for (int s = 0; s <= steps; s++)
-                {
-                    double t = s / (double)steps;
-                    double r = maxR * (0.45 + 0.62 * t);
-                    double a = baseA + t * 0.68 + Math.Sin(t * Math.PI * 1.6 - age * 4.0 + i) * 0.06;
-                    pts[s] = new Point(cx + Math.Cos(a) * r, cy + Math.Sin(a) * r);
-                }
-                StreamGeometry sg = new StreamGeometry();
-                using (StreamGeometryContext sgc = sg.Open())
-                {
-                    sgc.BeginFigure(pts[0], false, false);
-                    for (int s = 1; s <= steps; s++) sgc.LineTo(pts[s], true, true);
-                }
-                sg.Freeze();
-
-                // Fade gracefully at both ends using absolute LinearGradientBrush!
-                LinearGradientBrush hazeBr = new LinearGradientBrush(Color.FromArgb(0, cGoldDeep.R, cGoldDeep.G, cGoldDeep.B), Color.FromArgb(0, cGoldDeep.R, cGoldDeep.G, cGoldDeep.B), pts[0], pts[steps]);
-                hazeBr.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(alpha * 68), cGoldDeep.R, cGoldDeep.G, cGoldDeep.B), 0.45));
-                hazeBr.MappingMode = BrushMappingMode.Absolute; hazeBr.Freeze();
-
-                LinearGradientBrush coreBr = new LinearGradientBrush(Color.FromArgb(0, cGoldHot.R, cGoldHot.G, cGoldHot.B), Color.FromArgb(0, cGoldHot.R, cGoldHot.G, cGoldHot.B), pts[0], pts[steps]);
-                coreBr.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(alpha * 195), cGoldHot.R, cGoldHot.G, cGoldHot.B), 0.45));
-                coreBr.MappingMode = BrushMappingMode.Absolute; coreBr.Freeze();
-
-                Pen pHaze = new Pen(hazeBr, 14.0 * sc); pHaze.StartLineCap = PenLineCap.Round; pHaze.EndLineCap = PenLineCap.Round; pHaze.Freeze();
-                Pen pMid  = new Pen(hazeBr, 5.2 * sc);  pMid.StartLineCap = PenLineCap.Round;  pMid.EndLineCap = PenLineCap.Round;  pMid.Freeze();
-                Pen pCore = new Pen(coreBr, 1.4 * sc);  pCore.StartLineCap = PenLineCap.Round; pCore.EndLineCap = PenLineCap.Round; pCore.Freeze();
-                dc.DrawGeometry(null, pHaze, sg);
-                dc.DrawGeometry(null, pMid, sg);
-                dc.DrawGeometry(null, pCore, sg);
-            }
-        }
-
-        private void DrawFloatingPetals(DrawingContext dc, double cx, double cy, double sc, double age, double masterFade)
-        {
-            if (masterFade <= 0.02 || _petals.Count == 0) return;
+            if (_petals.Count == 0 || fade <= 0.02) return;
+            BitmapSource[] views = assets.Petals();
+            if (views == null) return;
+            // The launch blows the petals away from the centre.
+            double blast = 1.0 + 1.6 * EaseOut((age - _launch) / 0.9);
             for (int i = 0; i < _petals.Count; i++)
             {
-                FloatingPetal p = _petals[i];
-                double px = cx + (p.StartX + p.Vx * age + Math.Sin(age * 2.2 + p.FlipPhase) * 18.0) * sc;
-                double py = cy + (p.StartY + p.Vy * age + Math.Cos(age * 1.9 + p.FlipPhase) * 14.0) * sc;
-                double rotDeg = (p.Angle + p.Spin * age) * 180.0 / Math.PI;
-                double flipScale = 0.42 + 0.58 * Math.Abs(Math.Cos(p.FlipPhase + p.FlipSpeed * age));
-                double w = p.Size * sc;
-                double h = p.Size * 0.68 * flipScale * sc;
-                double a = masterFade * Clamp(0.58 + 0.42 * p.Depth, 0.38, 0.96);
-
-                // Asymmetric real flower petal silhouette (full rounded petal tip + delicate tapered stem base!)
-                StreamGeometry sg = new StreamGeometry();
-                using (StreamGeometryContext sgc = sg.Open())
-                {
-                    sgc.BeginFigure(new Point(-w * 0.95, 0), true, true);
-                    sgc.BezierTo(new Point(-w * 0.35, -h * 1.25), new Point(w * 0.85, -h * 1.15), new Point(w * 0.95, 0), true, true);
-                    sgc.BezierTo(new Point(w * 0.85, h * 1.15), new Point(-w * 0.35, h * 1.25), new Point(-w * 0.95, 0), true, true);
-                }
-                sg.Freeze();
-
-                LinearGradientBrush br = new LinearGradientBrush(
-                    Color.FromArgb((byte)(a * 205), p.ColBase.R, p.ColBase.G, p.ColBase.B),
-                    Color.FromArgb((byte)(a * 245), p.ColTip.R, p.ColTip.G, p.ColTip.B),
-                    new Point(-w, -h * 0.4), new Point(w, h * 0.4));
-                br.MappingMode = BrushMappingMode.Absolute; br.Freeze();
-
-                SolidColorBrush glow = new SolidColorBrush(Color.FromArgb((byte)(a * 52), p.ColTip.R, p.ColTip.G, p.ColTip.B));
-                glow.Freeze();
-
-                dc.PushTransform(new TranslateTransform(px, py));
-                dc.PushTransform(new RotateTransform(rotDeg));
-                dc.DrawEllipse(glow, null, new Point(0, 0), w * 1.35, Math.Max(3.0, h * 1.55));
-                dc.DrawGeometry(br, null, sg);
-                dc.Pop();
-                dc.Pop();
+                Petal p = _petals[i];
+                double x, y;
+                double s = Project((p.X + p.Vx * age + 22.0 * Math.Sin(age * 1.6 + p.FlipPhase * 6.28)) * blast, (p.Y + p.Vy * age) * blast, p.Z, out x, out y);
+                double flip = p.FlipPhase + age * p.FlipSpeed;
+                int view = (int)((flip - Math.Floor(flip)) * views.Length) % views.Length;
+                DrawFlare(dc, views[view], x, y, p.Size * s * 0.5, (p.Angle + p.Spin * age) * Math.PI / 180.0, fade * Clamp(1.25 - s * 0.35, 0.45, 0.95));
             }
+        }
+
+        // ------------------------------------------------------------------------- helpers
+
+        private static double EaseOut(double t) { t = 1.0 - Clamp(t, 0.0, 1.0); return 1.0 - t * t * t; }
+
+        private static double Smooth(double t) { t = Clamp(t, 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+
+        /// <summary>Jumps to 1 at the given time and decays to 0.</summary>
+        private static double Pulse(double t, double at, double length)
+        {
+            double u = (t - at) / length;
+            return (u < 0.0 || u > 1.0) ? 0.0 : (1.0 - u) * (1.0 - u);
         }
 
         private static int HashInt(int x)
@@ -1246,553 +1743,6 @@ namespace FlyingSwordTrail
                 x = (x >> 16) ^ x;
                 return x & 0x7fffffff;
             }
-        }
-
-        private static double ComputeStaggeredLaunch(double launchT, double maxDist)
-        {
-            if (launchT <= 0.0) return 0.0;
-            if (launchT < 0.12) return -28.0 * Math.Sin((launchT / 0.12) * Math.PI);
-            double ft = (launchT - 0.12) / 0.88;
-            return maxDist * Math.Pow(ft, 2.15);
-        }
-
-        private void DrawArrayMotes(DrawingContext dc, double cx, double cy, double sc, double age, double openEase, double launchT, double fade)
-        {
-            for (int i = 0; i < _motes.Count; i++)
-            {
-                ArrayMote m = _motes[i];
-                double mr = (m.Radius * openEase + age * m.SpeedR * (1.0 + 3.5 * launchT)) * sc;
-                double ma = m.Angle + age * m.SpeedA;
-                double mx = cx + Math.Cos(ma) * mr;
-                double my = cy + Math.Sin(ma) * mr;
-                double tw = 0.58 + 0.42 * Math.Sin(age * 9.0 + m.Phase);
-                double mf = fade * tw;
-                if (mf < 0.04) continue;
-                double msz = m.Size * sc;
-                DrawMiniStar(dc, mx, my, msz * 1.45, msz * 0.34, ma,
-                    Color.FromArgb((byte)(mf * 240), 250, 255, 252),
-                    Color.FromArgb((byte)(mf * 112), m.Col.R, m.Col.G, m.Col.B));
-            }
-        }
-
-        private void DrawBaguaOrFiveSwords(
-            DrawingContext dc, double cx, double cy, double sc, double age,
-            double openEase, double launchT, double chargeFlash,
-            Dictionary<string, BitmapSource> sprites, Dictionary<string, SwordTheme> allThemes)
-        {
-            BitmapSource mainSprite = null;
-            if (!sprites.TryGetValue(Theme.Key, out mainSprite) && sprites.Count > 0)
-            {
-                foreach (BitmapSource v in sprites.Values) { mainSprite = v; break; }
-            }
-            if (mainSprite == null) return;
-
-            double swordAlpha = Clamp((age - 0.12) / 0.35, 0.0, 1.0);
-            if (launchT > 0.65) swordAlpha *= Clamp(1.0 - (launchT - 0.65) / 0.35, 0.0, 1.0);
-            if (swordAlpha <= 0.02) return;
-
-            double launchDist = ComputeStaggeredLaunch(launchT, 940.0);
-
-            if (Formation == ArrayFormation.FiveElements)
-            {
-                DrawOrbitTier(dc, cx, cy, sc, 10, 165.0 * openEase, 100.0, age * 2.15, true, launchT, launchDist, swordAlpha, chargeFlash, true, mainSprite, sprites, allThemes);
-                DrawSentinelTier(dc, cx, cy, sc, 15, 345.0 * openEase, 138.0, -age * 0.42, age, launchT, launchDist * 1.15, swordAlpha, chargeFlash, true, mainSprite, sprites, allThemes);
-            }
-            else
-            {
-                DrawOrbitTier(dc, cx, cy, sc, 6, 152.0 * openEase, 94.0, age * 2.35, true, launchT, launchDist * 0.90, swordAlpha, chargeFlash, false, mainSprite, sprites, allThemes);
-                DrawOrbitTier(dc, cx, cy, sc, 8, 258.0 * openEase, 116.0, -age * 1.48, false, launchT, launchDist * 1.05, swordAlpha, chargeFlash, false, mainSprite, sprites, allThemes);
-                DrawSentinelTier(dc, cx, cy, sc, 12, 376.0 * openEase, 144.0, age * 0.26, age, launchT, launchDist * 1.22, swordAlpha, chargeFlash, false, mainSprite, sprites, allThemes);
-            }
-        }
-
-        private void DrawOrbitTier(
-            DrawingContext dc, double cx, double cy, double sc, int count, double baseRadius, double swordSize,
-            double baseAngle, bool clockwise, double launchT, double launchDist, double alpha, double chargeFlash,
-            bool multiElement, BitmapSource defaultSprite, Dictionary<string, BitmapSource> sprites, Dictionary<string, SwordTheme> allThemes)
-        {
-            double dirSign = clockwise ? 1.0 : -1.0;
-            for (int k = 0; k < count; k++)
-            {
-                string key = multiElement ? SwordTheme.AllKeys[k % SwordTheme.AllKeys.Length] : Theme.Key;
-                SwordTheme st = allThemes.ContainsKey(key) ? allThemes[key] : Theme;
-                BitmapSource bmp = sprites.ContainsKey(key) ? sprites[key] : defaultSprite;
-
-                double ang = baseAngle + k * (2.0 * Math.PI / count);
-                double r = (baseRadius + launchDist) * sc;
-                double sx = cx + Math.Cos(ang) * r;
-                double sy = cy + Math.Sin(ang) * r;
-
-                double snap = Clamp(launchT * 5.0, 0.0, 1.0);
-                double tangentDeg = (ang * 180.0 / Math.PI) + (clockwise ? 90.0 : -90.0);
-                double radialDeg = ang * 180.0 / Math.PI;
-                double diff = ((radialDeg - tangentDeg + 540.0) % 360.0) - 180.0;
-                double aimDeg = tangentDeg + diff * snap;
-
-                if (launchT < 0.18)
-                {
-                    DrawSmoothOrbitalArc(dc, cx, cy, r, ang, -dirSign * 0.72, st.RunePrimary, Color.FromRgb(250, 255, 253), alpha * (1.0 - launchT / 0.18), 8.2 * sc);
-                }
-                else
-                {
-                    double trailLen = Math.Min(270.0, launchDist * 0.55) * sc;
-                    if (trailLen > 8.0) DrawLaunchComet(dc, sx, sy, Math.Cos(ang), Math.Sin(ang), trailLen, st.RunePrimary, Color.FromRgb(250, 255, 253), alpha, 11.5 * sc);
-                }
-                DrawSpriteRotated(dc, bmp, sx, sy, swordSize * (1.0 + 0.15 * chargeFlash) * sc, aimDeg + 90.0, alpha);
-            }
-        }
-
-        private void DrawSentinelTier(
-            DrawingContext dc, double cx, double cy, double sc, int count, double baseRadius, double swordSize,
-            double baseAngle, double age, double launchT, double launchDist, double alpha, double chargeFlash,
-            bool multiElement, BitmapSource defaultSprite, Dictionary<string, BitmapSource> sprites, Dictionary<string, SwordTheme> allThemes)
-        {
-            for (int k = 0; k < count; k++)
-            {
-                string key = multiElement ? SwordTheme.AllKeys[k % SwordTheme.AllKeys.Length] : Theme.Key;
-                SwordTheme st = allThemes.ContainsKey(key) ? allThemes[key] : Theme;
-                BitmapSource bmp = sprites.ContainsKey(key) ? sprites[key] : defaultSprite;
-
-                double ang = baseAngle + k * (2.0 * Math.PI / count);
-                double hover = (launchT <= 0.0) ? Math.Sin(age * 4.2 + k * 0.9) * 14.0 : 0.0;
-                double r = (baseRadius + hover + launchDist) * sc;
-                double ux = Math.Cos(ang), uy = Math.Sin(ang);
-                double sx = cx + ux * r;
-                double sy = cy + uy * r;
-                double radialDeg = ang * 180.0 / Math.PI;
-
-                // Subtle individual summoning rune halo behind every hovering sentinel sword!
-                if (launchT < 0.20)
-                {
-                    double sf = alpha * (1.0 - launchT / 0.20);
-                    DrawGlowRing(dc, sx - ux * 38.0 * sc, sy - uy * 38.0 * sc, 22.0 * sc, st.RuneSecondary, Color.FromRgb(252, 255, 254), sf * 0.55, 1.3 * sc);
-                }
-
-                double beamLen = (launchT > 0.12) ? Math.Min(330.0, 75.0 + launchDist * 0.62) * sc : (72.0 + 30.0 * chargeFlash) * sc;
-                DrawLaunchComet(dc, sx, sy, ux, uy, beamLen, st.RunePrimary, Color.FromRgb(250, 255, 253), alpha * (launchT > 0.12 ? 0.95 : 0.55), (launchT > 0.12 ? 14.5 : 8.8) * sc);
-                DrawSpriteRotated(dc, bmp, sx, sy, swordSize * (1.0 + 0.16 * chargeFlash) * sc, radialDeg + 90.0, alpha);
-            }
-        }
-
-        // =========================================================================================
-        // HIGH-PRECISION SACRED GEOMETRY DRAWING PRIMITIVES
-        // =========================================================================================
-        private static void DrawSpriteRotated(DrawingContext dc, BitmapSource bmp, double cx, double cy, double size, double rotDeg, double opacity)
-        {
-            if (opacity <= 0.02) return;
-            if (opacity < 0.98) dc.PushOpacity(opacity);
-            dc.PushTransform(new RotateTransform(rotDeg, cx, cy));
-            dc.DrawImage(bmp, new Rect(cx - size * 0.5, cy - size * 0.5, size, size));
-            dc.Pop();
-            if (opacity < 0.98) dc.Pop();
-        }
-
-        private static void DrawSmoothOrbitalArc(DrawingContext dc, double cx, double cy, double r, double headAng, double spanRad, Color glowCol, Color coreCol, double alpha, double width)
-        {
-            if (alpha <= 0.02 || r < 5.0) return;
-            const int segs = 10;
-            double tailAng = headAng + spanRad;
-            Point pHead = new Point(cx + Math.Cos(headAng) * r, cy + Math.Sin(headAng) * r);
-            Point pTail = new Point(cx + Math.Cos(tailAng) * r, cy + Math.Sin(tailAng) * r);
-
-            // Build smooth tapered crescent ribbon polygon (2 GPU draw calls instead of 24!)
-            StreamGeometry sgGlow = new StreamGeometry();
-            StreamGeometry sgCore = new StreamGeometry();
-            using (StreamGeometryContext gCtx = sgGlow.Open())
-            using (StreamGeometryContext cCtx = sgCore.Open())
-            {
-                Point[] oOut = new Point[segs + 1], oIn = new Point[segs + 1];
-                Point[] cOut = new Point[segs + 1], cIn = new Point[segs + 1];
-                for (int i = 0; i <= segs; i++)
-                {
-                    double t = i / (double)segs; // 0=tail, 1=head
-                    double a = tailAng - spanRad * t;
-                    double w = width * Math.Pow(t, 0.85);
-                    double wc = width * 0.30 * Math.Pow(t, 0.75);
-                    double ca = Math.Cos(a), sa = Math.Sin(a);
-                    oOut[i] = new Point(cx + ca * (r + w), cy + sa * (r + w));
-                    oIn[i] = new Point(cx + ca * (r - w), cy + sa * (r - w));
-                    cOut[i] = new Point(cx + ca * (r + wc), cy + sa * (r + wc));
-                    cIn[i] = new Point(cx + ca * (r - wc), cy + sa * (r - wc));
-                }
-                gCtx.BeginFigure(oOut[0], true, true);
-                for (int i = 1; i <= segs; i++) gCtx.LineTo(oOut[i], false, false);
-                for (int i = segs; i >= 0; i--) gCtx.LineTo(oIn[i], false, false);
-
-                cCtx.BeginFigure(cOut[0], true, true);
-                for (int i = 1; i <= segs; i++) cCtx.LineTo(cOut[i], false, false);
-                for (int i = segs; i >= 0; i--) cCtx.LineTo(cIn[i], false, false);
-            }
-            sgGlow.Freeze(); sgCore.Freeze();
-
-            LinearGradientBrush brG = new LinearGradientBrush(Color.FromArgb(0, glowCol.R, glowCol.G, glowCol.B), Color.FromArgb((byte)(alpha * 175), glowCol.R, glowCol.G, glowCol.B), pTail, pHead);
-            brG.MappingMode = BrushMappingMode.Absolute; brG.Freeze();
-            dc.DrawGeometry(brG, null, sgGlow);
-
-            LinearGradientBrush brC = new LinearGradientBrush(Color.FromArgb(0, coreCol.R, coreCol.G, coreCol.B), Color.FromArgb((byte)(alpha * 238), coreCol.R, coreCol.G, coreCol.B), pTail, pHead);
-            brC.MappingMode = BrushMappingMode.Absolute; brC.Freeze();
-            dc.DrawGeometry(brC, null, sgCore);
-        }
-
-        private static void DrawLaunchComet(DrawingContext dc, double hx, double hy, double ux, double uy, double len, Color glowCol, Color coreCol, double alpha, double width)
-        {
-            if (alpha <= 0.02 || len < 4.0) return;
-            Point head = new Point(hx, hy);
-            Point tail = new Point(hx - ux * len, hy - uy * len);
-            double nx = -uy, ny = ux;
-
-            StreamGeometry sg = new StreamGeometry();
-            using (StreamGeometryContext sgc = sg.Open())
-            {
-                sgc.BeginFigure(new Point(hx + nx * width * 0.72, hy + ny * width * 0.72), true, true);
-                sgc.LineTo(tail, false, false);
-                sgc.LineTo(new Point(hx - nx * width * 0.72, hy - ny * width * 0.72), false, false);
-            }
-            sg.Freeze();
-            LinearGradientBrush lg = new LinearGradientBrush(Color.FromArgb((byte)(alpha * 185), glowCol.R, glowCol.G, glowCol.B), Color.FromArgb(0, glowCol.R, glowCol.G, glowCol.B), head, tail);
-            lg.MappingMode = BrushMappingMode.Absolute; lg.Freeze();
-            dc.DrawGeometry(lg, null, sg);
-
-            LinearGradientBrush coreBr = new LinearGradientBrush(Color.FromArgb((byte)(alpha * 240), coreCol.R, coreCol.G, coreCol.B), Color.FromArgb(0, coreCol.R, coreCol.G, coreCol.B), head, tail);
-            coreBr.MappingMode = BrushMappingMode.Absolute; coreBr.Freeze();
-            Pen corePen = new Pen(coreBr, Math.Max(1.0, width * 0.24));
-            corePen.StartLineCap = PenLineCap.Round; corePen.EndLineCap = PenLineCap.Round; corePen.Freeze();
-            dc.DrawLine(corePen, head, tail);
-        }
-
-        private static void DrawGlowRing(DrawingContext dc, double cx, double cy, double r, Color glowCol, Color coreCol, double alpha, double thickness)
-        {
-            DrawGlowEllipse(dc, cx, cy, r, r, glowCol, coreCol, alpha, thickness);
-        }
-
-        private static void DrawGlowEllipse(DrawingContext dc, double cx, double cy, double rx, double ry, Color glowCol, Color coreCol, double alpha, double thickness)
-        {
-            if (alpha <= 0.02 || rx < 2.0 || ry < 2.0) return;
-            Pen pWide = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 64), glowCol.R, glowCol.G, glowCol.B)), thickness * 4.2); pWide.Freeze();
-            dc.DrawEllipse(null, pWide, new Point(cx, cy), rx, ry);
-            Pen pMid = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 172), glowCol.R, glowCol.G, glowCol.B)), thickness * 1.55); pMid.Freeze();
-            dc.DrawEllipse(null, pMid, new Point(cx, cy), rx, ry);
-            Pen pCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 238), coreCol.R, coreCol.G, coreCol.B)), Math.Max(0.8, thickness * 0.52)); pCore.Freeze();
-            dc.DrawEllipse(null, pCore, new Point(cx, cy), rx, ry);
-        }
-
-        private static void DrawAstrolabeGraduations(DrawingContext dc, double cx, double cy, double rIn, double rOut, int count, double angleOff, Color col, Color core, double alpha, double sc)
-        {
-            if (alpha <= 0.02) return;
-            Pen pMinor = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 140), col.R, col.G, col.B)), Math.Max(0.9, 1.2 * sc)); pMinor.Freeze();
-            Pen pMajor = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 235), core.R, core.G, core.B)), Math.Max(1.3, 2.2 * sc)); pMajor.Freeze();
-            int majorMod = Math.Max(3, count / 12);
-            for (int i = 0; i < count; i++)
-            {
-                double a = angleOff + i * (2.0 * Math.PI / count);
-                bool major = (i % majorMod == 0);
-                double ri = major ? (rIn - 5.5 * sc) : rIn;
-                double ro = major ? (rOut + 2.5 * sc) : rOut;
-                dc.DrawLine(major ? pMajor : pMinor, new Point(cx + Math.Cos(a) * ri, cy + Math.Sin(a) * ri), new Point(cx + Math.Cos(a) * ro, cy + Math.Sin(a) * ro));
-            }
-        }
-
-        private static void DrawFramedBaguaPlaques(DrawingContext dc, double cx, double cy, double radius, double rotRad, Color cPrim, Color cSec, Color cWhite, double alpha, double sc)
-        {
-            if (alpha <= 0.02) return;
-            double barHalfW = 20.0 * sc;
-            double barGap = 8.2 * sc;
-            double breakHalf = 4.2 * sc;
-
-            Pen pPlaqueRim = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 165), cPrim.R, cPrim.G, cPrim.B)), 1.6 * sc); pPlaqueRim.Freeze();
-            SolidColorBrush pPlaqueBg = new SolidColorBrush(Color.FromArgb((byte)(alpha * 95), 4, 24, 22)); pPlaqueBg.Freeze();
-            Pen pGlow = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 135), cSec.R, cSec.G, cSec.B)), 5.8 * sc);
-            pGlow.StartLineCap = PenLineCap.Round; pGlow.EndLineCap = PenLineCap.Round; pGlow.Freeze();
-            Pen pCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 245), cWhite.R, cWhite.G, cWhite.B)), 2.4 * sc);
-            pCore.StartLineCap = PenLineCap.Round; pCore.EndLineCap = PenLineCap.Round; pCore.Freeze();
-
-            for (int k = 0; k < 8; k++)
-            {
-                double a = rotRad + k * Math.PI * 0.25;
-                double rx = Math.Cos(a), ry = Math.Sin(a);
-                double tx = -ry, ty = rx;
-                double px = cx + rx * radius;
-                double py = cy + ry * radius;
-
-                // Sculpted octagonal beveled plaque behind each Bagua trigram!
-                double hw = 28.0 * sc, hh = 17.5 * sc, ch = 7.0 * sc;
-                StreamGeometry pg = new StreamGeometry();
-                using (StreamGeometryContext sgc = pg.Open())
-                {
-                    Point[] pts = new Point[] {
-                        new Point(px + tx*(hw-ch) + rx*hh, py + ty*(hw-ch) + ry*hh),
-                        new Point(px + tx*hw + rx*(hh-ch), py + ty*hw + ry*(hh-ch)),
-                        new Point(px + tx*hw - rx*(hh-ch), py + ty*hw - ry*(hh-ch)),
-                        new Point(px + tx*(hw-ch) - rx*hh, py + ty*(hw-ch) - ry*hh),
-                        new Point(px - tx*(hw-ch) - rx*hh, py - ty*(hw-ch) - ry*hh),
-                        new Point(px - tx*hw - rx*(hh-ch), py - ty*hw - ry*(hh-ch)),
-                        new Point(px - tx*hw + rx*(hh-ch), py - ty*hw + ry*(hh-ch)),
-                        new Point(px - tx*(hw-ch) + rx*hh, py - ty*(hw-ch) + ry*hh)
-                    };
-                    sgc.BeginFigure(pts[0], true, true);
-                    for (int m = 1; m < pts.Length; m++) sgc.LineTo(pts[m], true, true);
-                }
-                pg.Freeze();
-                dc.DrawGeometry(pPlaqueBg, pPlaqueRim, pg);
-
-                int mask = BaguaMasks[k];
-                for (int b = 0; b < 3; b++)
-                {
-                    double br = radius + (b - 1) * barGap;
-                    double bx = cx + rx * br;
-                    double by = cy + ry * br;
-                    if (((mask >> b) & 1) == 1)
-                    {
-                        Point p0 = new Point(bx - tx * barHalfW, by - ty * barHalfW);
-                        Point p1 = new Point(bx + tx * barHalfW, by + ty * barHalfW);
-                        dc.DrawLine(pGlow, p0, p1); dc.DrawLine(pCore, p0, p1);
-                    }
-                    else
-                    {
-                        Point a0 = new Point(bx - tx * barHalfW, by - ty * barHalfW);
-                        Point a1 = new Point(bx - tx * breakHalf, by - ty * breakHalf);
-                        Point b0 = new Point(bx + tx * breakHalf, by + ty * breakHalf);
-                        Point b1 = new Point(bx + tx * barHalfW, by + ty * barHalfW);
-                        dc.DrawLine(pGlow, a0, a1); dc.DrawLine(pCore, a0, a1);
-                        dc.DrawLine(pGlow, b0, b1); dc.DrawLine(pCore, b0, b1);
-                    }
-                }
-            }
-        }
-
-        private static void DrawDoubleBezelPolygon(DrawingContext dc, double cx, double cy, double rOut, double rIn, int sides, double rotRad, Color glowCol, Color coreCol, double alpha, double sc)
-        {
-            DrawRegularPolygonGlow(dc, cx, cy, rOut, sides, rotRad, glowCol, coreCol, alpha, sc);
-            DrawRegularPolygonGlow(dc, cx, cy, rIn, sides, rotRad, glowCol, coreCol, alpha * 0.55, sc * 0.6);
-        }
-
-        private static void DrawRegularPolygonGlow(DrawingContext dc, double cx, double cy, double r, int sides, double rotRad, Color glowCol, Color coreCol, double alpha, double sc)
-        {
-            if (alpha <= 0.02 || r < 4.0) return;
-            StreamGeometry sg = new StreamGeometry();
-            using (StreamGeometryContext sgc = sg.Open())
-            {
-                for (int i = 0; i < sides; i++)
-                {
-                    double a = rotRad + i * (2.0 * Math.PI / sides);
-                    Point p = new Point(cx + Math.Cos(a) * r, cy + Math.Sin(a) * r);
-                    if (i == 0) sgc.BeginFigure(p, false, true);
-                    else sgc.LineTo(p, true, true);
-                }
-            }
-            sg.Freeze();
-            Pen pg = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 105), glowCol.R, glowCol.G, glowCol.B)), 6.2 * sc); pg.Freeze();
-            dc.DrawGeometry(null, pg, sg);
-            Pen pc = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 228), coreCol.R, coreCol.G, coreCol.B)), 1.8 * sc); pc.Freeze();
-            dc.DrawGeometry(null, pc, sg);
-        }
-
-        private static void DrawOrbitingPearlChain(DrawingContext dc, double cx, double cy, double r, int count, double rotRad, Color cPrim, Color cSec, Color cWhite, double alpha, double sc)
-        {
-            SolidColorBrush bCore = new SolidColorBrush(Color.FromArgb((byte)(alpha * 235), cWhite.R, cWhite.G, cWhite.B)); bCore.Freeze();
-            SolidColorBrush bG1 = new SolidColorBrush(Color.FromArgb((byte)(alpha * 120), cPrim.R, cPrim.G, cPrim.B)); bG1.Freeze();
-            SolidColorBrush bG2 = new SolidColorBrush(Color.FromArgb((byte)(alpha * 120), cSec.R, cSec.G, cSec.B)); bG2.Freeze();
-            for (int i = 0; i < count; i++)
-            {
-                double a = rotRad + i * (2.0 * Math.PI / count);
-                Point p = new Point(cx + Math.Cos(a) * r, cy + Math.Sin(a) * r);
-                double rad = ((i % 2 == 0) ? 4.2 : 2.8) * sc;
-                dc.DrawEllipse((i % 2 == 0) ? bG2 : bG1, null, p, rad * 1.9, rad * 1.9);
-                dc.DrawEllipse(bCore, null, p, rad * 0.72, rad * 0.72);
-            }
-        }
-
-        private static void DrawCelestialLotusCrown(DrawingContext dc, double cx, double cy, double rBase, double rTip, int petals, double rotRad, Color[] elemCols, Color cWhite, double alpha, double sc)
-        {
-            double step = (2.0 * Math.PI) / petals;
-            for (int i = 0; i < petals; i++)
-            {
-                double aMid = rotRad + i * step;
-                double aL = aMid - step * 0.44;
-                double aR = aMid + step * 0.44;
-                Color col = elemCols[i % elemCols.Length];
-
-                Point pL = new Point(cx + Math.Cos(aL) * rBase, cy + Math.Sin(aL) * rBase);
-                Point pR = new Point(cx + Math.Cos(aR) * rBase, cy + Math.Sin(aR) * rBase);
-                Point pTip = new Point(cx + Math.Cos(aMid) * rTip, cy + Math.Sin(aMid) * rTip);
-                Point cL = new Point(cx + Math.Cos(aMid - step * 0.24) * (rBase + (rTip - rBase) * 0.65), cy + Math.Sin(aMid - step * 0.24) * (rBase + (rTip - rBase) * 0.65));
-                Point cR = new Point(cx + Math.Cos(aMid + step * 0.24) * (rBase + (rTip - rBase) * 0.65), cy + Math.Sin(aMid + step * 0.24) * (rBase + (rTip - rBase) * 0.65));
-
-                StreamGeometry sg = new StreamGeometry();
-                using (StreamGeometryContext sgc = sg.Open())
-                {
-                    sgc.BeginFigure(pL, true, true);
-                    sgc.QuadraticBezierTo(cL, pTip, true, true);
-                    sgc.QuadraticBezierTo(cR, pR, true, true);
-                }
-                sg.Freeze();
-
-                SolidColorBrush fill = new SolidColorBrush(Color.FromArgb((byte)(alpha * 34), col.R, col.G, col.B)); fill.Freeze();
-                Pen pGlow = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 135), col.R, col.G, col.B)), 4.6 * sc); pGlow.Freeze();
-                Pen pCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 225), cWhite.R, cWhite.G, cWhite.B)), 1.4 * sc); pCore.Freeze();
-                dc.DrawGeometry(fill, pGlow, sg);
-                dc.DrawGeometry(null, pCore, sg);
-            }
-        }
-
-        private static void DrawGradientGlowBeam(DrawingContext dc, Point pA, Point pB, Color cA, Color cB, Color cWhite, double alpha, double width)
-        {
-            LinearGradientBrush lg = new LinearGradientBrush(Color.FromArgb((byte)(alpha * 175), cA.R, cA.G, cA.B), Color.FromArgb((byte)(alpha * 175), cB.R, cB.G, cB.B), pA, pB);
-            lg.MappingMode = BrushMappingMode.Absolute; lg.Freeze();
-            Pen pg = new Pen(lg, width * 2.2); pg.Freeze();
-            dc.DrawLine(pg, pA, pB);
-
-            Pen pc = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 238), cWhite.R, cWhite.G, cWhite.B)), Math.Max(1.0, width * 0.48)); pc.Freeze();
-            dc.DrawLine(pc, pA, pB);
-        }
-
-        private static void DrawElementalMedallion(DrawingContext dc, double cx, double cy, double r, int elemIdx, Color col, Color cWhite, double age, double alpha, double sc)
-        {
-            // Glowing backdrop orb + concentric double bezel ring
-            RadialGradientBrush orb = new RadialGradientBrush(Color.FromArgb((byte)(alpha * 210), col.R, col.G, col.B), Color.FromArgb(0, col.R, col.G, col.B));
-            orb.Freeze();
-            dc.DrawEllipse(orb, null, new Point(cx, cy), r * 1.45, r * 1.45);
-            SolidColorBrush disc = new SolidColorBrush(Color.FromArgb((byte)(alpha * 185), 8, 14, 24)); disc.Freeze();
-            dc.DrawEllipse(disc, null, new Point(cx, cy), r * 0.88, r * 0.88);
-            DrawGlowRing(dc, cx, cy, r * 0.88, col, cWhite, alpha * 0.95, 2.0 * sc);
-            DrawGlowRing(dc, cx, cy, r * 0.64, col, cWhite, alpha * 0.65, 1.0 * sc);
-
-            // Bespoke vector Elemental Crest inside medallion (0=Jade Leaf-Star, 1=Flame, 2=Lightning, 3=Snowflake, 4=Sun)
-            Pen pCrest = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 245), cWhite.R, cWhite.G, cWhite.B)), 2.2 * sc);
-            pCrest.StartLineCap = PenLineCap.Round; pCrest.EndLineCap = PenLineCap.Round; pCrest.Freeze();
-            double cr = r * 0.44;
-
-            if (elemIdx == 0) // Wood / Qingming Jade 4-Petal Star
-            {
-                DrawMiniStar(dc, cx, cy, cr * 1.15, cr * 0.34, age * 0.8, Color.FromArgb((byte)(alpha * 250), cWhite.R, cWhite.G, cWhite.B), Color.FromArgb((byte)(alpha * 165), col.R, col.G, col.B));
-            }
-            else if (elemIdx == 1) // Fire / Chixiao Blazing Flame Crest
-            {
-                StreamGeometry fl = new StreamGeometry();
-                using (StreamGeometryContext sgc = fl.Open())
-                {
-                    sgc.BeginFigure(new Point(cx, cy - cr * 1.1), true, true);
-                    sgc.QuadraticBezierTo(new Point(cx + cr * 0.85, cy + cr * 0.1), new Point(cx, cy + cr * 0.95), true, true);
-                    sgc.QuadraticBezierTo(new Point(cx - cr * 0.85, cy + cr * 0.1), new Point(cx, cy - cr * 1.1), true, true);
-                }
-                fl.Freeze();
-                SolidColorBrush fb = new SolidColorBrush(Color.FromArgb((byte)(alpha * 235), cWhite.R, cWhite.G, cWhite.B)); fb.Freeze();
-                dc.DrawGeometry(fb, null, fl);
-            }
-            else if (elemIdx == 2) // Thunder / Zidian Crisp Lightning Bolt
-            {
-                StreamGeometry bolt = new StreamGeometry();
-                using (StreamGeometryContext sgc = bolt.Open())
-                {
-                    sgc.BeginFigure(new Point(cx + cr * 0.25, cy - cr * 1.05), false, false);
-                    sgc.LineTo(new Point(cx - cr * 0.45, cy + cr * 0.05), true, true);
-                    sgc.LineTo(new Point(cx + cr * 0.32, cy + cr * 0.05), true, true);
-                    sgc.LineTo(new Point(cx - cr * 0.28, cy + cr * 1.05), true, true);
-                }
-                bolt.Freeze();
-                dc.DrawGeometry(null, pCrest, bolt);
-            }
-            else if (elemIdx == 3) // Ice / Shuanghua 6-Point Crystal Snowflake
-            {
-                for (int k = 0; k < 3; k++)
-                {
-                    double a = age * 0.6 + k * Math.PI / 3.0;
-                    double dx = Math.Cos(a) * cr, dy = Math.Sin(a) * cr;
-                    dc.DrawLine(pCrest, new Point(cx - dx, cy - dy), new Point(cx + dx, cy + dy));
-                }
-            }
-            else // Gold / Xuanyuan 8-Ray Imperial Sun Seal
-            {
-                SolidColorBrush sb = new SolidColorBrush(Color.FromArgb((byte)(alpha * 245), cWhite.R, cWhite.G, cWhite.B)); sb.Freeze();
-                dc.DrawEllipse(sb, null, new Point(cx, cy), cr * 0.45, cr * 0.45);
-                for (int k = 0; k < 8; k++)
-                {
-                    double a = -age * 0.7 + k * Math.PI * 0.25;
-                    dc.DrawLine(pCrest, new Point(cx + Math.Cos(a) * cr * 0.62, cy + Math.Sin(a) * cr * 0.62), new Point(cx + Math.Cos(a) * cr * 1.08, cy + Math.Sin(a) * cr * 1.08));
-                }
-            }
-        }
-
-        private static void DrawSculptedTaijiCore(DrawingContext dc, double cx, double cy, double r, double rotRad, Color cPrim, Color cSec, Color cWhite, double alpha, double sc)
-        {
-            if (alpha <= 0.02 || r < 4.0) return;
-            dc.PushTransform(new RotateTransform(rotRad * 180.0 / Math.PI, cx, cy));
-
-            // Filled translucent Yang half (luminous gold/secondary tint)
-            StreamGeometry yang = new StreamGeometry();
-            using (StreamGeometryContext sgc = yang.Open())
-            {
-                sgc.BeginFigure(new Point(cx, cy - r), true, true);
-                sgc.ArcTo(new Point(cx, cy + r), new Size(r, r), 0, false, SweepDirection.Clockwise, true, true);
-                sgc.ArcTo(new Point(cx, cy), new Size(r * 0.5, r * 0.5), 0, false, SweepDirection.Clockwise, true, true);
-                sgc.ArcTo(new Point(cx, cy - r), new Size(r * 0.5, r * 0.5), 0, false, SweepDirection.Counterclockwise, true, true);
-            }
-            yang.Freeze();
-            SolidColorBrush bYang = new SolidColorBrush(Color.FromArgb((byte)(alpha * 86), cSec.R, cSec.G, cSec.B)); bYang.Freeze();
-            dc.DrawGeometry(bYang, null, yang);
-
-            // Filled translucent Yin half (rich elemental primary tint)
-            StreamGeometry yin = new StreamGeometry();
-            using (StreamGeometryContext sgc = yin.Open())
-            {
-                sgc.BeginFigure(new Point(cx, cy - r), true, true);
-                sgc.ArcTo(new Point(cx, cy + r), new Size(r, r), 0, false, SweepDirection.Counterclockwise, true, true);
-                sgc.ArcTo(new Point(cx, cy), new Size(r * 0.5, r * 0.5), 0, false, SweepDirection.Clockwise, true, true);
-                sgc.ArcTo(new Point(cx, cy - r), new Size(r * 0.5, r * 0.5), 0, false, SweepDirection.Counterclockwise, true, true);
-            }
-            yin.Freeze();
-            SolidColorBrush bYin = new SolidColorBrush(Color.FromArgb((byte)(alpha * 64), cPrim.R, cPrim.G, cPrim.B)); bYin.Freeze();
-            dc.DrawGeometry(bYin, null, yin);
-
-            // Glowing S-curve spine dividing Yin & Yang
-            StreamGeometry sCurve = new StreamGeometry();
-            using (StreamGeometryContext sgc = sCurve.Open())
-            {
-                sgc.BeginFigure(new Point(cx, cy - r), false, false);
-                sgc.ArcTo(new Point(cx, cy), new Size(r * 0.5, r * 0.5), 0, false, SweepDirection.Clockwise, true, true);
-                sgc.ArcTo(new Point(cx, cy + r), new Size(r * 0.5, r * 0.5), 0, false, SweepDirection.Counterclockwise, true, true);
-            }
-            sCurve.Freeze();
-
-            Pen pGlow = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 165), cPrim.R, cPrim.G, cPrim.B)), 6.2 * sc); pGlow.Freeze();
-            dc.DrawGeometry(null, pGlow, sCurve);
-            Pen pCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * 245), cWhite.R, cWhite.G, cWhite.B)), 2.2 * sc); pCore.Freeze();
-            dc.DrawGeometry(null, pCore, sCurve);
-
-            // Yin & Yang radiant jewel eyes with ringed halos
-            DrawGlowRing(dc, cx, cy - r * 0.5, r * 0.16, cPrim, cWhite, alpha * 0.85, 1.4 * sc);
-            DrawMiniStar(dc, cx, cy - r * 0.5, 12.0 * sc, 3.4 * sc, -rotRad,
-                Color.FromArgb((byte)(alpha * 248), cWhite.R, cWhite.G, cWhite.B),
-                Color.FromArgb((byte)(alpha * 150), cSec.R, cSec.G, cSec.B));
-
-            DrawGlowRing(dc, cx, cy + r * 0.5, r * 0.16, cSec, cWhite, alpha * 0.85, 1.4 * sc);
-            DrawMiniStar(dc, cx, cy + r * 0.5, 12.0 * sc, 3.4 * sc, rotRad,
-                Color.FromArgb((byte)(alpha * 248), cWhite.R, cWhite.G, cWhite.B),
-                Color.FromArgb((byte)(alpha * 150), cPrim.R, cPrim.G, cPrim.B));
-
-            dc.Pop();
-            DrawGlowRing(dc, cx, cy, r, cPrim, cWhite, alpha * 0.94, 2.4 * sc);
-        }
-
-        private static void DrawMiniStar(DrawingContext dc, double cx, double cy, double rOut, double rIn, double angle, Color core, Color glow)
-        {
-            SolidColorBrush gb = new SolidColorBrush(glow); gb.Freeze();
-            dc.DrawEllipse(gb, null, new Point(cx, cy), rOut * 0.9, rOut * 0.9);
-            StreamGeometry sg = new StreamGeometry();
-            using (StreamGeometryContext sgc = sg.Open())
-            {
-                for (int i = 0; i < 8; i++)
-                {
-                    double a = angle + i * Math.PI * 0.25;
-                    double r = (i % 2 == 0) ? rOut : rIn;
-                    Point p = new Point(cx + Math.Cos(a) * r, cy + Math.Sin(a) * r);
-                    if (i == 0) sgc.BeginFigure(p, true, true);
-                    else sgc.LineTo(p, false, false);
-                }
-            }
-            sg.Freeze();
-            SolidColorBrush cb = new SolidColorBrush(core); cb.Freeze();
-            dc.DrawGeometry(cb, null, sg);
         }
 
         private static double Clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -1875,26 +1825,259 @@ namespace FlyingSwordTrail
         }
     }
 
+    /// <summary>
+    /// DrawingVisual that skips redundant clears.
+    /// </summary>
+    public class DrawLayer : DrawingVisual
+    {
+        private bool _isEmpty = true;
+        public DrawingContext Open() { _isEmpty = false; return RenderOpen(); }
+        public void Clear()
+        {
+            if (_isEmpty) return;
+            using (RenderOpen()) { }
+            _isEmpty = true;
+        }
+    }
+
+    /// <summary>
+    /// Cursor trail drawn as one textured triangle strip.
+    /// Neighboring rows share vertices, so there are no anti-aliasing seams, and the glow falloff comes from the texture.
+    /// Coordinates are window DIPs with Y pointing down.
+    /// </summary>
+    public class TrailRibbon
+    {
+        public const int Body = 0, FilamentA = 1, FilamentB = 2;
+        // Body half-width including glow, in units of the blade half-width.
+        public const double BodyExtent = 3.9;
+
+        // Texture: U = tail to head, V = center line to edge. One horizontal band per strip kind.
+        private const int TexW = 256, TexH = 192;
+        private static readonly int[] BandTop = new int[] { 0, 128, 160 };
+        // The remaining rows of each band stay transparent, so filtering never reads the neighboring band.
+        private static readonly int[] BandRows = new int[] { 120, 24, 24 };
+        // Vertex columns on each side of the center line, as fractions of the half-width.
+        // Extra body columns hide affine texture distortion where the ribbon tapers fast.
+        private static readonly double[][] Columns = new double[][] { new double[] { 0.12, 0.35, 1.0 }, new double[] { 1.0 }, new double[] { 1.0 } };
+        private static readonly Dictionary<string, Material> _materials = new Dictionary<string, Material>();
+
+        public readonly Viewport3DVisual Visual = new Viewport3DVisual();
+        private readonly GeometryModel3D _model = new GeometryModel3D();
+        private Point3DCollection _pos;
+        private PointCollection _uv;
+        private Int32Collection _idx;
+        private double _minX, _minY, _maxX, _maxY;
+
+        public TrailRibbon()
+        {
+            Model3DGroup g = new Model3DGroup();
+            g.Children.Add(new AmbientLight(Colors.White)); // white ambient light shows the texture colors unchanged
+            g.Children.Add(_model);
+            ModelVisual3D mv = new ModelVisual3D();
+            mv.Content = g;
+            Visual.Children.Add(mv);
+            // Set a camera before the first layout. WPF throws a TypeInitializationException if it has to create the default one mid-render.
+            SetView(0, 0, 1, 1);
+        }
+
+        private void SetView(double x, double y, double w, double h)
+        {
+            OrthographicCamera cam = new OrthographicCamera(new Point3D(x + w * 0.5, -(y + h * 0.5), 50.0), new Vector3D(0, 0, -1), new Vector3D(0, 1, 0), w);
+            cam.NearPlaneDistance = 1.0;
+            cam.FarPlaneDistance = 100.0;
+            cam.Freeze();
+            Visual.Camera = cam;
+            Visual.Viewport = new Rect(x, y, w, h);
+        }
+
+        public void Begin(SwordTheme th, bool drag, bool useFilamentB)
+        {
+            string key = th.Key + (drag ? "/drag" : "/move") + (useFilamentB ? "/b" : "");
+            Material mat;
+            if (!_materials.TryGetValue(key, out mat))
+            {
+                mat = CreateMaterial(th, drag, useFilamentB);
+                _materials[key] = mat;
+            }
+            if (_model.Material != mat) _model.Material = mat;
+            _pos = new Point3DCollection(2048);
+            _uv = new PointCollection(2048);
+            _idx = new Int32Collection(8192);
+            _minX = _minY = double.MaxValue;
+            _maxX = _maxY = double.MinValue;
+        }
+
+        /// <summary>
+        /// Adds one cross-section and joins it to the previous one unless "first" is set.
+        /// centerV: 0 = full brightness, 1 = invisible.
+        /// </summary>
+        public void AddRow(int band, bool first, double x, double y, double nx, double ny, double left, double right, double u, double centerV)
+        {
+            double tu = (0.5 + u * (TexW - 1)) / TexW;
+            double tvC = (BandTop[band] + 0.5 + centerV * (BandRows[band] - 1)) / TexH;
+            double tvE = (BandTop[band] + BandRows[band] - 0.5) / TexH;
+            int b = _pos.Count;
+            // Later rows sit slightly closer to the camera, so self-crossing trails blend in draw order.
+            double z = b * 0.0001;
+            double[] cols = Columns[band];
+            int stride = cols.Length * 2 + 1;
+            for (int c = -cols.Length; c <= cols.Length; c++)
+            {
+                double f = (c == 0) ? 0.0 : cols[Math.Abs(c) - 1];
+                double off = (c < 0) ? left * f : -right * f;
+                AddVertex(x + nx * off, y + ny * off, z, tu, tvC + (tvE - tvC) * f);
+            }
+            if (first) return;
+            for (int c = 0; c < stride - 1; c++)
+            {
+                int p0 = b - stride + c, p1 = b + c;
+                // Mirror the diagonal around the center line to keep both halves symmetric.
+                if (c < cols.Length) { AddTriangle(p0, p0 + 1, p1); AddTriangle(p0 + 1, p1 + 1, p1); }
+                else { AddTriangle(p0, p0 + 1, p1 + 1); AddTriangle(p0, p1 + 1, p1); }
+            }
+        }
+
+        private void AddVertex(double x, double y, double z, double u, double v)
+        {
+            _pos.Add(new Point3D(x, -y, z));
+            _uv.Add(new Point(u, v));
+            if (x < _minX) _minX = x;
+            if (x > _maxX) _maxX = x;
+            if (y < _minY) _minY = y;
+            if (y > _maxY) _maxY = y;
+        }
+
+        // Sharp turns flip the winding. Back faces are culled, so always emit front faces.
+        private void AddTriangle(int a, int b, int c)
+        {
+            Point3D pa = _pos[a], pb = _pos[b], pc = _pos[c];
+            bool ccw = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X) >= 0.0;
+            _idx.Add(a); _idx.Add(ccw ? b : c); _idx.Add(ccw ? c : b);
+        }
+
+        public void Commit()
+        {
+            MeshGeometry3D mesh = new MeshGeometry3D();
+            mesh.Positions = _pos;
+            mesh.TextureCoordinates = _uv;
+            mesh.TriangleIndices = _idx;
+            mesh.Freeze();
+            _model.Geometry = mesh;
+
+            // The viewport covers only the trail, which keeps the repainted area small.
+            double x0 = Math.Floor(_minX) - 1.0, y0 = Math.Floor(_minY) - 1.0;
+            SetView(x0, y0, Math.Ceiling(_maxX) + 1.0 - x0, Math.Ceiling(_maxY) + 1.0 - y0);
+        }
+
+        public void Clear()
+        {
+            if (_model.Geometry != null) _model.Geometry = null;
+        }
+
+        private static double Fall(double d, double edge)
+        {
+            double t = Math.Max(0.0, Math.Min(1.0, (d - edge * 0.55) / (edge * 0.65)));
+            return 1.0 - t * t * (3.0 - 2.0 * t);
+        }
+
+        // Source-over blend onto a premultiplied pixel (B, G, R, A in 0..1).
+        private static void Over(double[] px, Color c, double a)
+        {
+            px[0] = px[0] * (1.0 - a) + c.B / 255.0 * a;
+            px[1] = px[1] * (1.0 - a) + c.G / 255.0 * a;
+            px[2] = px[2] * (1.0 - a) + c.R / 255.0 * a;
+            px[3] = px[3] * (1.0 - a) + a;
+        }
+
+        private static Material CreateMaterial(SwordTheme th, bool drag, bool useFilamentB)
+        {
+            byte[] data = new byte[TexW * TexH * 4];
+            double[] px = new double[4];
+            for (int x = 0; x < TexW; x++)
+            {
+                double u = x / (double)(TexW - 1);
+                double a = Math.Pow(u, 1.12);
+                Color haze = SwordTrailEngine.LerpColor(th.HazeStart, th.HazeEnd, u);
+                Color bloom = SwordTrailEngine.LerpColor(th.BloomStart, th.BloomEnd, u);
+                Color depth = SwordTrailEngine.LerpColor(th.DepthStart, th.DepthEnd, u);
+                Color body = (u < 0.62) ? SwordTrailEngine.LerpColor(th.BodyStart, th.BodyMid, u / 0.62) : SwordTrailEngine.LerpColor(th.BodyMid, th.BodyEnd, (u - 0.62) / 0.38);
+                Color core = SwordTrailEngine.LerpColor(th.CoreStart, th.CoreEnd, Math.Pow(u, 0.65));
+                Color filA = SwordTrailEngine.LerpColor(th.FilamentAStart, th.FilamentAEnd, u);
+                Color filB = useFilamentB ? SwordTrailEngine.LerpColor(th.FilamentBStart, th.FilamentBEnd, u) : filA;
+                for (int y = 0; y < TexH; y++)
+                {
+                    int band = (y < BandTop[1]) ? Body : ((y < BandTop[2]) ? FilamentA : FilamentB);
+                    double d = (y - BandTop[band]) / (double)(BandRows[band] - 1);
+                    px[0] = px[1] = px[2] = px[3] = 0.0;
+                    if (d > 1.0) continue;
+                    if (band == Body)
+                    {
+                        d *= BodyExtent;
+                        Over(px, haze, a * (drag ? 34.0 : 26.0) / 255.0 * Fall(d, 3.25));
+                        Over(px, bloom, a * (drag ? 62.0 : 48.0) / 255.0 * Fall(d, 2.20));
+                        Over(px, depth, a * (drag ? 128.0 : 108.0) / 255.0 * Fall(d, 1.42));
+                        Over(px, body, a * (drag ? 222.0 : 195.0) / 255.0 * Fall(d, 0.92));
+                        Over(px, core, Math.Pow(a, 0.82) * (drag ? 250.0 : 230.0) / 255.0 * Fall(d, 0.34));
+                    }
+                    else
+                    {
+                        Color f = (band == FilamentA) ? filA : filB;
+                        Over(px, f, 92.0 / 255.0 * Fall(d, 0.80));
+                        Over(px, f, 235.0 / 255.0 * Fall(d, 0.28));
+                    }
+                    int o = (y * TexW + x) * 4;
+                    for (int k = 0; k < 4; k++) data[o + k] = (byte)Math.Round(px[k] * 255.0);
+                }
+            }
+            BitmapSource bmp = BitmapSource.Create(TexW, TexH, 96, 96, PixelFormats.Pbgra32, null, data, TexW * 4);
+            bmp.Freeze();
+            ImageBrush brush = new ImageBrush(bmp);
+            brush.ViewportUnits = BrushMappingMode.Absolute; // default units would rescale UVs to the mesh bounds
+            brush.Freeze();
+            DiffuseMaterial mat = new DiffuseMaterial(brush);
+            mat.Freeze();
+            return mat;
+        }
+    }
+
+    /// <summary>
+    /// Layers of one overlay, back to front: sword array (3 layers), trail, particles.
+    /// </summary>
+    public class EffectLayers : ContainerVisual
+    {
+        public readonly DrawLayer Back = new DrawLayer();
+        public readonly StripMesh Swords = new StripMesh();
+        public readonly DrawLayer ArrayFront = new DrawLayer();
+        public readonly TrailRibbon Ribbon = new TrailRibbon();
+        public readonly DrawLayer Front = new DrawLayer();
+        public EffectLayers()
+        {
+            Children.Add(Back);
+            Children.Add(Swords.Visual);
+            Children.Add(ArrayFront);
+            Children.Add(Ribbon.Visual);
+            Children.Add(Front);
+        }
+        public void Clear() { Back.Clear(); Swords.Clear(); ArrayFront.Clear(); Ribbon.Clear(); Front.Clear(); }
+    }
+
     public class VisualHost : FrameworkElement
     {
-        private readonly DrawingVisual _visual;
+        public readonly EffectLayers Layers = new EffectLayers();
         public VisualHost()
         {
-            _visual = new DrawingVisual();
-            AddVisualChild(_visual);
-            AddLogicalChild(_visual);
+            AddVisualChild(Layers);
+            AddLogicalChild(Layers);
             IsHitTestVisible = false;
         }
-        public DrawingVisual Visual { get { return _visual; } }
         protected override int VisualChildrenCount { get { return 1; } }
-        protected override Visual GetVisualChild(int index) { return _visual; }
+        protected override Visual GetVisualChild(int index) { return Layers; }
     }
 
     public class TrailOverlayWindow : Window
     {
         public readonly MonitorInfoData Monitor;
         private readonly VisualHost _host;
-        private bool _isCleared = true;
 
         public TrailOverlayWindow(MonitorInfoData monitor)
         {
@@ -1933,30 +2116,11 @@ namespace FlyingSwordTrail
 
         public void RenderFrame(SwordTrailEngine engine, double now)
         {
-            if (!engine.IntersectsMonitor(Monitor))
-            {
-                if (!_isCleared)
-                {
-                    using (DrawingContext dc = _host.Visual.RenderOpen()) { }
-                    _isCleared = true;
-                }
-                return;
-            }
-            _isCleared = false;
-            using (DrawingContext dc = _host.Visual.RenderOpen())
-            {
-                engine.DrawToContext(dc, Monitor.Left, Monitor.Top, 96.0 / Monitor.DpiX, 96.0 / Monitor.DpiY, now);
-            }
+            if (!engine.IntersectsMonitor(Monitor)) _host.Layers.Clear();
+            else engine.RenderTo(_host.Layers, Monitor.Left, Monitor.Top, 96.0 / Monitor.DpiX, 96.0 / Monitor.DpiY, Monitor.Width * 96.0 / Monitor.DpiX, Monitor.Height * 96.0 / Monitor.DpiY, now);
         }
 
-        public void ClearNow()
-        {
-            if (!_isCleared)
-            {
-                using (DrawingContext dc = _host.Visual.RenderOpen()) { }
-                _isCleared = true;
-            }
-        }
+        public void ClearNow() { _host.Layers.Clear(); }
     }
 
     public class SwordTrailEngine
@@ -1968,13 +2132,17 @@ namespace FlyingSwordTrail
         private readonly Random _rng = new Random();
 
         public readonly Dictionary<string, SwordTheme> Themes = SwordTheme.CreateAll();
-        public readonly Dictionary<string, BitmapSource> Sprites = new Dictionary<string, BitmapSource>();
-        public readonly Dictionary<string, BitmapSource> ArrayBlades = new Dictionary<string, BitmapSource>();
+        public readonly ArrayAssets Assets;
         public readonly CircleGestureDetector CircleDetector = new CircleGestureDetector();
         public readonly SwordArrayEffect ArrayEffect = new SwordArrayEffect();
 
         public SwordTheme ActiveTheme;
-        public ArrayFormation SelectedFormation = ArrayFormation.HeavenCrown;
+        private ArrayFormation _selectedFormation = ArrayFormation.HeavenCrown;
+        public ArrayFormation SelectedFormation
+        {
+            get { return _selectedFormation; }
+            set { _selectedFormation = value; Assets.WarmUp(value, ActiveTheme); }
+        }
         public bool Enabled = true;
         public TrailMode Mode = TrailMode.Smart;
         public TrailLengthPreset LengthPreset = TrailLengthPreset.Medium;
@@ -1992,46 +2160,9 @@ namespace FlyingSwordTrail
         public SwordTrailEngine(string baseDir)
         {
             ActiveTheme = Themes[DetectCurrentStyleKey()];
-            LoadSprites(baseDir);
+            Assets = new ArrayAssets(baseDir);
+            Assets.WarmUp(_selectedFormation, ActiveTheme);
             RefreshTailOffset();
-        }
-
-        public void LoadSprites(string baseDir)
-        {
-            for (int i = 0; i < SwordTheme.AllKeys.Length; i++)
-            {
-                string key = SwordTheme.AllKeys[i];
-                string sp = Path.Combine(baseDir, "cursors", key, "sprite.png");
-                if (File.Exists(sp))
-                {
-                    try
-                    {
-                        BitmapImage bi = new BitmapImage();
-                        bi.BeginInit();
-                        bi.UriSource = new Uri(sp, UriKind.Absolute);
-                        bi.CacheOption = BitmapCacheOption.OnLoad;
-                        bi.EndInit();
-                        bi.Freeze();
-                        Sprites[key] = bi;
-                    }
-                    catch { }
-                }
-                string bp = Path.Combine(baseDir, "cursors", key, "array_blade.png");
-                if (File.Exists(bp))
-                {
-                    try
-                    {
-                        BitmapImage bi = new BitmapImage();
-                        bi.BeginInit();
-                        bi.UriSource = new Uri(bp, UriKind.Absolute);
-                        bi.CacheOption = BitmapCacheOption.OnLoad;
-                        bi.EndInit();
-                        bi.Freeze();
-                        ArrayBlades[key] = bi;
-                    }
-                    catch { }
-                }
-            }
         }
 
         public void SetStyle(string key)
@@ -2039,6 +2170,7 @@ namespace FlyingSwordTrail
             if (Themes.ContainsKey(key))
             {
                 lock (_sync) { ActiveTheme = Themes[key]; }
+                Assets.WarmUp(_selectedFormation, ActiveTheme);
             }
         }
 
@@ -2127,7 +2259,7 @@ namespace FlyingSwordTrail
             List<MonitorInfoData> mons = NativeMethods.GetMonitors();
             lock (_sync)
             {
-                ArrayEffect.Trigger(cx, cy, now, SelectedFormation, ActiveTheme, mons);
+                ArrayEffect.Trigger(cx, cy, now, SelectedFormation, ActiveTheme, Themes, mons);
             }
         }
 
@@ -2194,7 +2326,8 @@ namespace FlyingSwordTrail
                 s.Intensity = intensity; s.Speed = _smoothedSpeed;
                 s.IsDrag = isDrag || (Mode == TrailMode.Turbo);
                 _samples.Add(s);
-                if (_samples.Count > 140) _samples.RemoveRange(0, _samples.Count - 140);
+                // 1000 Hz mice add up to ~700 samples within the longest trail life. A lower cap cuts their trail short.
+                if (_samples.Count > 700) _samples.RemoveRange(0, _samples.Count - 700);
 
                 _lastSparkEmitDist += dist;
                 double sparkThreshold = isDrag ? 11.0 : (Mode == TrailMode.Turbo ? 14.0 : (24.0 - 10.0 * speedFactor));
@@ -2411,7 +2544,11 @@ namespace FlyingSwordTrail
             }
         }
 
-        public void DrawToContext(DrawingContext dc, double originX, double originY, double scaleX, double scaleY, double now)
+        /// <summary>
+        /// Renders one monitor. Layers without content are cleared once and then left untouched.
+        /// </summary>
+        /// <summary>width and height are the size of the window in DIPs.</summary>
+        public void RenderTo(EffectLayers layers, double originX, double originY, double scaleX, double scaleY, double width, double height, double now)
         {
             List<TrailSample> samplesCopy;
             List<SparkParticle> particlesCopy;
@@ -2419,7 +2556,6 @@ namespace FlyingSwordTrail
             SwordTheme th;
             bool drawCharge;
             double chProg, chCx, chCy, chRad;
-            bool drawArray;
 
             lock (_sync)
             {
@@ -2432,28 +2568,42 @@ namespace FlyingSwordTrail
                 chCx = CircleDetector.ChargeCenterX;
                 chCy = CircleDetector.ChargeCenterY;
                 chRad = CircleDetector.ChargeRadius;
-                drawArray = ArrayEffect.IsActive;
             }
 
             // 0. Epic Screen-Wide Sword Array (rendered cleanly beneath the cursor trail!)
-            if (drawArray)
-            {
-                ArrayEffect.Draw(dc, originX, originY, scaleX, scaleY, now, Sprites, ArrayBlades, Themes);
-            }
-
-            // 0.5. Subtle Gesture Charge Ring while spinning circles #2 -> #3!
+            //    plus the subtle Gesture Charge Ring while spinning circles #2 -> #3!
+            //    The charge ring only shows while no array is running, so both can use the same layer.
+            ArrayEffect.Draw(layers, originX, originY, scaleX, scaleY, width, height, now, Assets);
             if (drawCharge)
             {
-                DrawChargeRing(dc, (chCx - originX) * scaleX, (chCy - originY) * scaleY, chRad * scaleX, chProg, th, now);
+                using (DrawingContext dc = layers.Back.Open())
+                    DrawChargeRing(dc, (chCx - originX) * scaleX, (chCy - originY) * scaleY, chRad * scaleX, chProg, th, now);
             }
 
             // 1. Multi-Layer Volumetric Sword-Qi Ribbon
-            if (samplesCopy.Count >= 2)
+            List<SplinePoint> spine = (samplesCopy.Count >= 2) ? BuildSmoothedSpline(samplesCopy, originX, originY, scaleX, scaleY, now) : null;
+            bool hasRibbon = spine != null && spine.Count >= 2;
+            if (hasRibbon)
             {
-                List<SplinePoint> spine = BuildSmoothedSpline(samplesCopy, originX, originY, scaleX, scaleY, now);
-                if (spine.Count >= 2) DrawSwordQiRibbon(dc, spine, th, now);
+                BuildRibbon(layers.Ribbon, spine, th, now);
+                layers.Ribbon.Commit();
             }
+            else layers.Ribbon.Clear();
 
+            if (!hasRibbon && ripplesCopy.Count == 0 && particlesCopy.Count == 0)
+            {
+                layers.Front.Clear();
+                return;
+            }
+            using (DrawingContext dc = layers.Front.Open())
+            {
+                if (hasRibbon) DrawHeadOrb(dc, spine[spine.Count - 1], th);
+                DrawRipplesAndParticles(dc, ripplesCopy, particlesCopy, th, originX, originY, scaleX, scaleY, now);
+            }
+        }
+
+        private static void DrawRipplesAndParticles(DrawingContext dc, List<ClickRipple> ripplesCopy, List<SparkParticle> particlesCopy, SwordTheme th, double originX, double originY, double scaleX, double scaleY, double now)
+        {
             // 2. Click Ripples
             for (int i = 0; i < ripplesCopy.Count; i++)
             {
@@ -2468,11 +2618,11 @@ namespace FlyingSwordTrail
                 Color outerCol = rp.RightClick ? th.GoldGlow : th.SparkGlow;
                 Color innerCol = th.CoreEnd;
 
-                Pen pOuter = new Pen(new SolidColorBrush(Color.FromArgb((byte)(fade * 95), outerCol.R, outerCol.G, outerCol.B)), Math.Max(1.0, (7.0 * (1.0 - 0.55 * t)) * scaleX));
+                Pen pOuter = new Pen(FxCache.Solid(Color.FromArgb((byte)(fade * 95), outerCol.R, outerCol.G, outerCol.B)), Math.Max(1.0, (7.0 * (1.0 - 0.55 * t)) * scaleX));
                 pOuter.Freeze();
                 dc.DrawEllipse(null, pOuter, new Point(cx, cy), rad, rad);
 
-                Pen pCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(fade * 215), innerCol.R, innerCol.G, innerCol.B)), Math.Max(0.8, (2.2 * (1.0 - 0.5 * t)) * scaleX));
+                Pen pCore = new Pen(FxCache.Solid(Color.FromArgb((byte)(fade * 215), innerCol.R, innerCol.G, innerCol.B)), Math.Max(0.8, (2.2 * (1.0 - 0.5 * t)) * scaleX));
                 pCore.Freeze();
                 dc.DrawEllipse(null, pCore, new Point(cx, cy), rad * 0.96, rad * 0.96);
 
@@ -2513,9 +2663,9 @@ namespace FlyingSwordTrail
                 }
                 else
                 {
-                    SolidColorBrush bg = new SolidColorBrush(Color.FromArgb((byte)(fade * 95), p.GlowColor.R, p.GlowColor.G, p.GlowColor.B)); bg.Freeze();
+                    SolidColorBrush bg = FxCache.Solid(Color.FromArgb((byte)(fade * 95), p.GlowColor.R, p.GlowColor.G, p.GlowColor.B));
                     dc.DrawEllipse(bg, null, new Point(px, py), sz * 1.45, sz * 1.45);
-                    SolidColorBrush bc = new SolidColorBrush(Color.FromArgb((byte)(fade * 235), p.CoreColor.R, p.CoreColor.G, p.CoreColor.B)); bc.Freeze();
+                    SolidColorBrush bc = FxCache.Solid(Color.FromArgb((byte)(fade * 235), p.CoreColor.R, p.CoreColor.G, p.CoreColor.B));
                     dc.DrawEllipse(bc, null, new Point(px, py), sz * 0.55, sz * 0.55);
                 }
             }
@@ -2525,7 +2675,7 @@ namespace FlyingSwordTrail
         {
             double a = Clamp(prog * 1.2, 0.15, 0.92);
             // Faint guide circle + bright growing progress arc
-            Pen bgPen = new Pen(new SolidColorBrush(Color.FromArgb((byte)(a * 55), th.RunePrimary.R, th.RunePrimary.G, th.RunePrimary.B)), 2.5);
+            Pen bgPen = new Pen(FxCache.Solid(Color.FromArgb((byte)(a * 55), th.RunePrimary.R, th.RunePrimary.G, th.RunePrimary.B)), 2.5);
             bgPen.Freeze();
             dc.DrawEllipse(null, bgPen, new Point(cx, cy), r, r);
 
@@ -2544,11 +2694,11 @@ namespace FlyingSwordTrail
                 }
             }
             sg.Freeze();
-            Pen pg = new Pen(new SolidColorBrush(Color.FromArgb((byte)(a * 145), th.RunePrimary.R, th.RunePrimary.G, th.RunePrimary.B)), 7.5);
+            Pen pg = new Pen(FxCache.Solid(Color.FromArgb((byte)(a * 145), th.RunePrimary.R, th.RunePrimary.G, th.RunePrimary.B)), 7.5);
             pg.StartLineCap = PenLineCap.Round; pg.EndLineCap = PenLineCap.Round; pg.Freeze();
             dc.DrawGeometry(null, pg, sg);
 
-            Pen pc = new Pen(new SolidColorBrush(Color.FromArgb((byte)(a * 235), 248, 255, 252)), 2.4);
+            Pen pc = new Pen(FxCache.Solid(Color.FromArgb((byte)(a * 235), 248, 255, 252)), 2.4);
             pc.StartLineCap = PenLineCap.Round; pc.EndLineCap = PenLineCap.Round; pc.Freeze();
             dc.DrawGeometry(null, pc, sg);
 
@@ -2602,7 +2752,7 @@ namespace FlyingSwordTrail
                 {
                     SplinePoint prev = clean[clean.Count - 1];
                     double d = Math.Sqrt((pts[i].X - prev.X) * (pts[i].X - prev.X) + (pts[i].Y - prev.Y) * (pts[i].Y - prev.Y));
-                    if (d >= 1.2 || i == pts.Count - 1) { arc += d; SplinePoint p = pts[i]; p.ArcLen = arc; clean.Add(p); }
+                    if (d >= 3.0 || i == pts.Count - 1) { arc += d; SplinePoint p = pts[i]; p.ArcLen = arc; clean.Add(p); }
                 }
             }
             int m = clean.Count;
@@ -2621,10 +2771,12 @@ namespace FlyingSwordTrail
             return clean;
         }
 
-        private void DrawSwordQiRibbon(DrawingContext dc, List<SplinePoint> spine, SwordTheme th, double now)
+        /// <summary>
+        /// Fills the mesh with the ribbon body first, then the two intertwined filaments on top.
+        /// </summary>
+        private void BuildRibbon(TrailRibbon ribbon, List<SplinePoint> spine, SwordTheme th, double now)
         {
             int n = spine.Count;
-            if (n < 2) return;
             double totalArc = Math.Max(1.0, spine[n - 1].ArcLen);
             double maxIntensity = 0.0;
             bool anyDrag = false;
@@ -2634,166 +2786,82 @@ namespace FlyingSwordTrail
                 if (spine[i].IsDrag) anyDrag = true;
             }
 
+            ribbon.Begin(th, anyDrag, anyDrag || Mode == TrailMode.Turbo);
             double[] halfWidths = new double[n];
-            double[] alphas = new double[n];
-            double[] uVals = new double[n];
+            double[] fades = new double[n];
             for (int i = 0; i < n; i++)
             {
-                double uArc = spine[i].ArcLen / totalArc;
-                uVals[i] = uArc;
-                double u = Clamp(Math.Min(uArc, spine[i].AgeFrac * 1.15), 0.0, 1.0);
+                SplinePoint sp = spine[i];
+                double uArc = sp.ArcLen / totalArc;
+                double u = Clamp(Math.Min(uArc, sp.AgeFrac * 1.15), 0.0, 1.0);
                 double headCap = (uArc > 0.88) ? Math.Cos(((uArc - 0.88) / 0.12) * Math.PI * 0.48) : 1.0;
-                double shape = Math.Pow(u, 0.82) * headCap;
-                double baseW = (6.6 + 4.5 * Clamp(spine[i].Intensity - 0.8, 0.0, 1.4)) * _widthScale;
-                halfWidths[i] = Math.Max(0.18, baseW * shape);
-                alphas[i] = Math.Pow(u, 1.12) * Clamp(0.75 + 0.25 * (spine[i].Intensity / 1.8), 0.58, 1.0);
-            }
+                double baseW = (6.6 + 4.5 * Clamp(sp.Intensity - 0.8, 0.0, 1.4)) * _widthScale;
+                halfWidths[i] = Math.Max(0.18, baseW * Math.Pow(u, 0.82) * headCap);
+                fades[i] = u;
 
-            int step = Math.Max(1, n / 24);
-
-            DrawSmoothRibbonPass(dc, spine, halfWidths, alphas, uVals, step, 3.25,
-                delegate(double u, double a, bool drag) { Color c = LerpColor(th.HazeStart, th.HazeEnd, u); return Color.FromArgb((byte)Clamp(a * (drag ? 34.0 : 26.0), 0, 255), c.R, c.G, c.B); });
-            DrawSmoothRibbonPass(dc, spine, halfWidths, alphas, uVals, step, 2.20,
-                delegate(double u, double a, bool drag) { Color c = LerpColor(th.BloomStart, th.BloomEnd, u); return Color.FromArgb((byte)Clamp(a * (drag ? 62.0 : 48.0), 0, 255), c.R, c.G, c.B); });
-            DrawSmoothRibbonPass(dc, spine, halfWidths, alphas, uVals, step, 1.42,
-                delegate(double u, double a, bool drag) { Color c = LerpColor(th.DepthStart, th.DepthEnd, u); return Color.FromArgb((byte)Clamp(a * (drag ? 128.0 : 108.0), 0, 255), c.R, c.G, c.B); });
-            DrawSmoothRibbonPass(dc, spine, halfWidths, alphas, uVals, step, 0.92,
-                delegate(double u, double a, bool drag)
+                double half = halfWidths[i] * TrailRibbon.BodyExtent;
+                double left = half, right = half;
+                // On the inside of a tight turn the glow must not reach past the turn center, or it folds over itself.
+                if (i > 0 && i < n - 1)
                 {
-                    Color c = (u < 0.62) ? LerpColor(th.BodyStart, th.BodyMid, u / 0.62) : LerpColor(th.BodyMid, th.BodyEnd, (u - 0.62) / 0.38);
-                    return Color.FromArgb((byte)Clamp(a * (drag ? 222.0 : 195.0), 0, 255), c.R, c.G, c.B);
-                });
-            DrawSmoothRibbonPass(dc, spine, halfWidths, alphas, uVals, step, 0.34,
-                delegate(double u, double a, bool drag)
-                {
-                    Color c = LerpColor(th.CoreStart, th.CoreEnd, Math.Pow(u, 0.65));
-                    return Color.FromArgb((byte)Clamp(Math.Pow(a, 0.82) * (drag ? 250.0 : 230.0), 0, 255), c.R, c.G, c.B);
-                });
-
-            if (maxIntensity > 1.15 && totalArc > 18.0)
-            {
-                double filamentStrength = Clamp((maxIntensity - 1.15) / 0.60, 0.0, 1.0);
-                for (int strand = 0; strand < 2; strand++)
-                {
-                    double phaseSign = (strand == 0) ? 1.0 : -1.0;
-                    for (int i = 0; i < n - 1; i += Math.Max(1, step))
+                    double ds = spine[i + 1].ArcLen - spine[i - 1].ArcLen;
+                    double turn = spine[i - 1].Nx * spine[i + 1].Ny - spine[i - 1].Ny * spine[i + 1].Nx;
+                    if (ds > 0.01 && Math.Abs(turn) > 0.001)
                     {
-                        int iEnd = Math.Min(n - 1, i + Math.Max(1, step));
-                        int iMid = (i + iEnd) / 2;
-                        double u = spine[iMid].ArcLen / totalArc;
-                        double env = Math.Sin(u * Math.PI) * alphas[iMid] * filamentStrength;
-                        if (env < 0.03) continue;
-
-                        StreamGeometry sg = new StreamGeometry();
-                        using (StreamGeometryContext sgc = sg.Open())
-                        {
-                            bool firstPt = true;
-                            for (int k = i; k < iEnd; k++)
-                            {
-                                for (int sub = 0; sub < 2; sub++)
-                                {
-                                    double f = sub * 0.5;
-                                    double sx = Lerp(spine[k].X, spine[k + 1].X, f);
-                                    double sy = Lerp(spine[k].Y, spine[k + 1].Y, f);
-                                    double snx = Lerp(spine[k].Nx, spine[k + 1].Nx, f);
-                                    double sny = Lerp(spine[k].Ny, spine[k + 1].Ny, f);
-                                    double sarc = Lerp(spine[k].ArcLen, spine[k + 1].ArcLen, f);
-                                    double shw = Lerp(halfWidths[k], halfWidths[k + 1], f);
-                                    double uk = sarc / totalArc;
-                                    double wave = Math.Sin(sarc * 0.044 - now * 16.0 + (strand * Math.PI)) * phaseSign;
-                                    double lat = wave * (shw * 1.55 + 3.6 * _widthScale * Math.Sin(uk * Math.PI));
-                                    Point pt = new Point(sx + snx * lat, sy + sny * lat);
-                                    if (firstPt) { sgc.BeginFigure(pt, false, false); firstPt = false; }
-                                    else sgc.LineTo(pt, true, true);
-                                }
-                            }
-                            double ukEnd = spine[iEnd].ArcLen / totalArc;
-                            double waveEnd = Math.Sin(spine[iEnd].ArcLen * 0.044 - now * 16.0 + (strand * Math.PI)) * phaseSign;
-                            double latEnd = waveEnd * (halfWidths[iEnd] * 1.55 + 3.6 * _widthScale * Math.Sin(ukEnd * Math.PI));
-                            sgc.LineTo(new Point(spine[iEnd].X + spine[iEnd].Nx * latEnd, spine[iEnd].Y + spine[iEnd].Ny * latEnd), true, true);
-                        }
-                        sg.Freeze();
-
-                        Color fCol = (strand == 1 && (anyDrag || Mode == TrailMode.Turbo))
-                            ? LerpColor(th.FilamentBStart, th.FilamentBEnd, u)
-                            : LerpColor(th.FilamentAStart, th.FilamentAEnd, u);
-
-                        Pen penGlow = new Pen(new SolidColorBrush(Color.FromArgb((byte)(env * 92), fCol.R, fCol.G, fCol.B)), Math.Max(1.6, 4.4 * _widthScale * env));
-                        penGlow.StartLineCap = PenLineCap.Round; penGlow.EndLineCap = PenLineCap.Round; penGlow.Freeze();
-                        dc.DrawGeometry(null, penGlow, sg);
-
-                        Pen penCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(env * 235), fCol.R, fCol.G, fCol.B)), Math.Max(0.85, 1.65 * _widthScale * env));
-                        penCore.StartLineCap = PenLineCap.Round; penCore.EndLineCap = PenLineCap.Round; penCore.Freeze();
-                        dc.DrawGeometry(null, penCore, sg);
+                        double limit = Math.Max(halfWidths[i], ds / Math.Abs(turn));
+                        if (turn > 0.0) left = Math.Min(left, limit);
+                        else right = Math.Min(right, limit);
                     }
                 }
+                ribbon.AddRow(TrailRibbon.Body, i == 0, sp.X, sp.Y, sp.Nx, sp.Ny, left, right, u, 0.0);
             }
 
-            SplinePoint head = spine[n - 1];
-            double ha = alphas[n - 1];
-            if (ha > 0.12)
+            if (maxIntensity <= 1.15 || totalArc <= 18.0) return;
+            double strength = Clamp((maxIntensity - 1.15) / 0.60, 0.0, 1.0);
+            for (int strand = 0; strand < 2; strand++)
             {
-                double hr = (6.0 + 3.5 * Clamp(head.Intensity - 0.8, 0.0, 1.2)) * _widthScale;
-                RadialGradientBrush orb = new RadialGradientBrush(
-                    Color.FromArgb((byte)(ha * 230), th.CoreEnd.R, th.CoreEnd.G, th.CoreEnd.B),
-                    Color.FromArgb(0, th.BloomEnd.R, th.BloomEnd.G, th.BloomEnd.B));
-                orb.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(ha * 165), th.BodyMid.R, th.BodyMid.G, th.BodyMid.B), 0.38));
-                orb.Freeze();
-                dc.DrawEllipse(orb, null, new Point(head.X, head.Y), hr * 1.9, hr * 1.9);
+                int m = (n - 1) * 2 + 1; // half steps keep the wave round
+                Point[] pts = new Point[m];
+                for (int k = 0; k < m; k++)
+                {
+                    int i0 = k / 2, i1 = Math.Min(n - 1, i0 + (k & 1));
+                    double arc = (spine[i0].ArcLen + spine[i1].ArcLen) * 0.5;
+                    double hw = (halfWidths[i0] + halfWidths[i1]) * 0.5;
+                    double lat = Math.Sin(arc * 0.044 - now * 16.0 + strand * Math.PI) * (hw * 1.55 + 3.6 * _widthScale * Math.Sin(arc / totalArc * Math.PI));
+                    pts[k] = new Point(
+                        (spine[i0].X + spine[i1].X + (spine[i0].Nx + spine[i1].Nx) * lat) * 0.5,
+                        (spine[i0].Y + spine[i1].Y + (spine[i0].Ny + spine[i1].Ny) * lat) * 0.5);
+                }
+                for (int k = 0; k < m; k++)
+                {
+                    Vector d = pts[Math.Min(m - 1, k + 1)] - pts[Math.Max(0, k - 1)];
+                    double len = Math.Max(0.001, d.Length);
+                    double u = spine[k / 2].ArcLen / totalArc;
+                    double env = Math.Sin(u * Math.PI) * Math.Pow(fades[k / 2], 1.12) * strength;
+                    double half = 3.0 * _widthScale;
+                    ribbon.AddRow(strand == 0 ? TrailRibbon.FilamentA : TrailRibbon.FilamentB, k == 0,
+                        pts[k].X, pts[k].Y, -d.Y / len, d.X / len, half, half, u, (1.0 - env) * (1.0 - env));
+                }
             }
         }
 
-        private delegate Color RibbonColorFunc(double u, double alpha, bool isDrag);
-
-        private static void DrawSmoothRibbonPass(DrawingContext dc, List<SplinePoint> spine, double[] halfWidths, double[] alphas, double[] uVals, int step, double widthMult, RibbonColorFunc colorFn)
+        private void DrawHeadOrb(DrawingContext dc, SplinePoint head, SwordTheme th)
         {
-            int n = spine.Count;
-            for (int i = 0; i < n - 1; i += step)
-            {
-                int iEnd = Math.Min(n - 1, i + step);
-                if (alphas[i] < 0.015 && alphas[iEnd] < 0.015) continue;
-                Color cStart = colorFn(uVals[i], alphas[i], spine[i].IsDrag);
-                Color cEnd = colorFn(uVals[iEnd], alphas[iEnd], spine[iEnd].IsDrag);
-                if (cStart.A <= 1 && cEnd.A <= 1) continue;
-
-                StreamGeometry sg = new StreamGeometry();
-                using (StreamGeometryContext sgc = sg.Open())
-                {
-                    double w0 = halfWidths[i] * widthMult;
-                    sgc.BeginFigure(new Point(spine[i].X + spine[i].Nx * w0, spine[i].Y + spine[i].Ny * w0), true, true);
-                    for (int k = i + 1; k <= iEnd; k++)
-                    {
-                        double wk = halfWidths[k] * widthMult;
-                        sgc.LineTo(new Point(spine[k].X + spine[k].Nx * wk, spine[k].Y + spine[k].Ny * wk), false, false);
-                    }
-                    for (int k = iEnd; k >= i; k--)
-                    {
-                        double wk = halfWidths[k] * widthMult;
-                        sgc.LineTo(new Point(spine[k].X - spine[k].Nx * wk, spine[k].Y - spine[k].Ny * wk), false, false);
-                    }
-                }
-                sg.Freeze();
-
-                Point pA = new Point(spine[i].X, spine[i].Y);
-                Point pB = new Point(spine[iEnd].X, spine[iEnd].Y);
-                Brush br;
-                if (Math.Abs(pB.X - pA.X) + Math.Abs(pB.Y - pA.Y) > 0.5)
-                {
-                    LinearGradientBrush lgb = new LinearGradientBrush(cStart, cEnd, pA, pB);
-                    lgb.MappingMode = BrushMappingMode.Absolute; lgb.Freeze(); br = lgb;
-                }
-                else
-                {
-                    SolidColorBrush scb = new SolidColorBrush(cEnd); scb.Freeze(); br = scb;
-                }
-                dc.DrawGeometry(br, null, sg);
-            }
+            double ha = Math.Pow(Clamp(head.AgeFrac * 1.15, 0.0, 1.0), 1.12);
+            if (ha <= 0.12) return;
+            double hr = (6.0 + 3.5 * Clamp(head.Intensity - 0.8, 0.0, 1.2)) * _widthScale;
+            RadialGradientBrush orb = new RadialGradientBrush(
+                Color.FromArgb((byte)(ha * 230), th.CoreEnd.R, th.CoreEnd.G, th.CoreEnd.B),
+                Color.FromArgb(0, th.BloomEnd.R, th.BloomEnd.G, th.BloomEnd.B));
+            orb.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(ha * 165), th.BodyMid.R, th.BodyMid.G, th.BodyMid.B), 0.38));
+            orb.Freeze();
+            dc.DrawEllipse(orb, null, new Point(head.X, head.Y), hr * 1.9, hr * 1.9);
         }
 
         private static void DrawFourPointStar(DrawingContext dc, double cx, double cy, double rOuter, double rInner, double angle, Color coreColor, Color glowColor)
         {
             if (rOuter < 0.8) return;
-            SolidColorBrush gb = new SolidColorBrush(glowColor); gb.Freeze();
+            SolidColorBrush gb = FxCache.Solid(glowColor);
             dc.DrawEllipse(gb, null, new Point(cx, cy), rOuter * 0.95, rOuter * 0.95);
             StreamGeometry sg = new StreamGeometry();
             using (StreamGeometryContext sgc = sg.Open())
@@ -2808,7 +2876,7 @@ namespace FlyingSwordTrail
                 }
             }
             sg.Freeze();
-            SolidColorBrush cb = new SolidColorBrush(coreColor); cb.Freeze();
+            SolidColorBrush cb = FxCache.Solid(coreColor);
             dc.DrawGeometry(cb, null, sg);
         }
 
@@ -2825,7 +2893,7 @@ namespace FlyingSwordTrail
                 sgc.LineTo(new Point(cx - vx * halfW * 2.2, cy - vy * halfW * 2.2), false, false);
             }
             gOuter.Freeze();
-            SolidColorBrush gb = new SolidColorBrush(glowColor); gb.Freeze();
+            SolidColorBrush gb = FxCache.Solid(glowColor);
             dc.DrawGeometry(gb, null, gOuter);
 
             StreamGeometry gCore = new StreamGeometry();
@@ -2837,7 +2905,7 @@ namespace FlyingSwordTrail
                 sgc.LineTo(new Point(cx - vx * halfW, cy - vy * halfW), false, false);
             }
             gCore.Freeze();
-            SolidColorBrush cb = new SolidColorBrush(coreColor); cb.Freeze();
+            SolidColorBrush cb = FxCache.Solid(coreColor);
             dc.DrawGeometry(cb, null, gCore);
         }
 
@@ -2848,7 +2916,7 @@ namespace FlyingSwordTrail
         }
         private static double Lerp(double a, double b, double t) { return a + (b - a) * t; }
         private static double Clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
-        private static Color LerpColor(Color a, Color b, double t)
+        internal static Color LerpColor(Color a, Color b, double t)
         {
             t = Clamp(t, 0.0, 1.0);
             return Color.FromRgb((byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
@@ -2876,9 +2944,11 @@ namespace FlyingSwordTrail
         private readonly Dictionary<string, Forms.ToolStripMenuItem> _styleItems = new Dictionary<string, Forms.ToolStripMenuItem>();
         private Forms.ToolStripMenuItem _miStartup;
 
+        private TimeSpan _lastFrameTime;
         private double _lastFallbackCheck;
         private double _lastActivityTime;
-        private bool _renderLoopActive;
+        private volatile bool _renderLoopActive;
+        private System.Windows.Threading.Dispatcher _hookDispatcher;
         private System.Windows.Threading.DispatcherTimer _idleFallbackTimer;
 
         public FlyingSwordApp(string baseDir)
@@ -2952,14 +3022,28 @@ namespace FlyingSwordTrail
             }));
         }
 
+        // Windows blocks all mouse input until a low-level hook returns.
+        // The hook gets its own thread, so a slow frame on the UI thread cannot make the system cursor lag.
         private void SetupMouseHook()
         {
             _hookProc = MouseHookCallback;
-            using (Process curProcess = Process.GetCurrentProcess())
-            using (ProcessModule curModule = curProcess.MainModule)
+            ManualResetEvent ready = new ManualResetEvent(false);
+            Thread t = new Thread(delegate()
             {
-                _mouseHook = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _hookProc, NativeMethods.GetModuleHandle(curModule.ModuleName), 0);
-            }
+                _hookDispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                using (Process curProcess = Process.GetCurrentProcess())
+                using (ProcessModule curModule = curProcess.MainModule)
+                {
+                    _mouseHook = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _hookProc, NativeMethods.GetModuleHandle(curModule.ModuleName), 0);
+                }
+                ready.Set();
+                System.Windows.Threading.Dispatcher.Run();
+                if (_mouseHook != IntPtr.Zero) { NativeMethods.UnhookWindowsHookEx(_mouseHook); _mouseHook = IntPtr.Zero; }
+            });
+            t.IsBackground = true;
+            t.Priority = ThreadPriority.AboveNormal;
+            t.Start();
+            ready.WaitOne();
         }
 
         private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -2981,7 +3065,8 @@ namespace FlyingSwordTrail
 
                     if (_engine.Enabled || _engine.CircleDetector.Enabled)
                     {
-                        WakeRenderLoop(now);
+                        Interlocked.Exchange(ref _lastActivityTime, now);
+                        if (!_renderLoopActive) Dispatcher.BeginInvoke(new Action(delegate { WakeRenderLoop(now); }));
                     }
                 }
             }
@@ -2990,6 +3075,11 @@ namespace FlyingSwordTrail
 
         private void OnRenderFrame(object sender, EventArgs e)
         {
+            // WPF can raise Rendering several times for the same frame.
+            TimeSpan frameTime = ((RenderingEventArgs)e).RenderingTime;
+            if (frameTime == _lastFrameTime) return;
+            _lastFrameTime = frameTime;
+
             double now = _clock.Elapsed.TotalSeconds;
             if ((_engine.Enabled || _engine.CircleDetector.Enabled) && (now - _lastFallbackCheck > 0.03))
             {
@@ -3081,8 +3171,8 @@ namespace FlyingSwordTrail
             miArray.DropDownItems.Add(miTriggerNow);
             miArray.DropDownItems.Add(new Forms.ToolStripSeparator());
 
-            _miArrBagua = new Forms.ToolStripMenuItem("八卦天罡剑阵 (26剑 · 精雕星盘八卦太极)");
-            _miArrFive = new Forms.ToolStripMenuItem("五行圣剑大阵 (25剑 · 十瓣神莲五剑齐聚)");
+            _miArrBagua = new Forms.ToolStripMenuItem("八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)");
+            _miArrFive = new Forms.ToolStripMenuItem("五行圣剑大阵 (50剑 · 五芒阵盘五剑齐聚)");
             _miArrCrown = new Forms.ToolStripMenuItem("大庚剑阵 · 凡人72剑 (青竹蜂云剑+辟邪金雷+落花)");
             _miArrBagua.Click += delegate { _engine.SelectedFormation = ArrayFormation.BaguaTiangang; UpdateMenuChecks(); };
             _miArrFive.Click += delegate { _engine.SelectedFormation = ArrayFormation.FiveElements; UpdateMenuChecks(); };
@@ -3309,7 +3399,7 @@ namespace FlyingSwordTrail
             SleepRenderLoop();
             if (_idleFallbackTimer != null) { _idleFallbackTimer.Stop(); _idleFallbackTimer = null; }
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
-            if (_mouseHook != IntPtr.Zero) { NativeMethods.UnhookWindowsHookEx(_mouseHook); _mouseHook = IntPtr.Zero; }
+            if (_hookDispatcher != null) { _hookDispatcher.InvokeShutdown(); _hookDispatcher = null; }
             if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); _trayIcon = null; }
             for (int i = 0; i < _overlays.Count; i++) { try { _overlays[i].Close(); } catch { } }
             base.OnExit(e);
@@ -3329,26 +3419,18 @@ namespace FlyingSwordTrail
             m.Left = 0; m.Top = 0; m.Right = W; m.Bottom = H; m.DpiX = 96; m.DpiY = 96; m.IsPrimary = true;
             fakeMons.Add(m);
 
-            DrawingVisual dv = new DrawingVisual();
-            using (DrawingContext dc = dv.RenderOpen())
-            {
-                // Deep nocturnal Xianxia sky backdrop (matching the reference frame ambiance!)
-                RadialGradientBrush sky = new RadialGradientBrush(
-                    Color.FromRgb(10, 26, 22),
-                    Color.FromRgb(5, 9, 13));
-                sky.Freeze();
-                dc.DrawRectangle(sky, null, new Rect(0, 0, W, H));
-
-                SwordArrayEffect arr = new SwordArrayEffect();
-                arr.Trigger(W * 0.5, H * 0.5, 0.0, ArrayFormation.HeavenCrown, eng.Themes["qingming"], fakeMons);
-                arr.CenterX = W * 0.5;
-                arr.CenterY = H * 0.5;
-                arr.FitScale = 0.96;
-                arr.Draw(dc, 0, 0, 1.0, 1.0, 2.15, eng.Sprites, eng.ArrayBlades, eng.Themes);
-            }
+            ContainerVisual scene = new ContainerVisual();
+            DrawingVisual sky = new DrawingVisual();
+            using (DrawingContext dc = sky.RenderOpen()) dc.DrawRectangle(FxCache.Solid(Color.FromRgb(8, 14, 16)), null, new Rect(0, 0, W, H));
+            EffectLayers layers = new EffectLayers();
+            scene.Children.Add(sky);
+            scene.Children.Add(layers);
+            SwordArrayEffect arr = new SwordArrayEffect();
+            arr.Trigger(W * 0.5, H * 0.5, 0.0, ArrayFormation.HeavenCrown, eng.Themes["qingming"], eng.Themes, fakeMons);
+            arr.Draw(layers, 0, 0, 1.0, 1.0, W, H, 4.0, eng.Assets);
 
             RenderTargetBitmap rtb = new RenderTargetBitmap(W, H, 96, 96, PixelFormats.Pbgra32);
-            rtb.Render(dv);
+            rtb.Render(scene);
             PngBitmapEncoder enc = new PngBitmapEncoder();
             enc.Frames.Add(BitmapFrame.Create(rtb));
             Directory.CreateDirectory(Path.GetDirectoryName(outPngPath));
