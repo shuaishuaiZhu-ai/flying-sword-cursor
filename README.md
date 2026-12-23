@@ -42,7 +42,12 @@
 
 ## 🚀 快速开始
 
-### 直接运行（无需安装任何依赖）
+### 单文件版（Windows，双击即用）
+从 [Releases](https://github.com/shuaishuaiZhu-ai/flying-sword-cursor/releases) 下载 `FlyingSword.exe`，只有这一个文件。双击后自动备份原来的鼠标指针、换上飞剑并启动特效。
+- 素材和指针备份放在 `%LOCALAPPDATA%\FlyingSwordTrail`。飞剑指针在用时不要删除这个文件夹。
+- 「退出特效」只关闭特效，指针仍是飞剑。不想用了，先在托盘菜单点「一键恢复系统默认鼠标」，再退出。
+
+### 文件夹版（无需安装任何依赖）
 1. 下载或克隆本仓库：
    ```bash
    git clone https://github.com/shuaishuaiZhu-ai/flying-sword-cursor.git
@@ -75,7 +80,7 @@
 
 ## 🛠️ 从源码重新构建
 
-- **仅重新编译 `FlyingSwordTrail.exe`**（仅需 Windows 自带的 .NET Framework 4.8，零第三方依赖）：
+- **仅重新编译 `FlyingSwordTrail.exe` 和单文件版 `dist/FlyingSword.exe`**（仅需 Windows 自带的 .NET Framework 4.8，零第三方依赖）：
   ```powershell
   .\build.ps1 -SkipCursors
   ```
