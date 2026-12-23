@@ -57,7 +57,7 @@
 5. 随时想彻底恢复原样，双击 **`恢复默认鼠标.bat`** 即可秒还原。
 
 ### macOS（12 及以上，Apple 芯片与 Intel）
-> Mac 版与 Windows 版共用同一份特效源码，剑尾、手势和三大剑阵的画面一致。目前只在 Linux 上交叉编译和验证过渲染，**还没有在真实 Mac 上运行过**，欢迎反馈。
+> Mac 版与 Windows 版共用同一份特效源码，剑尾、手势和三大剑阵的画面一致。已在 GitHub Actions 的 Mac 云主机（macOS 15、26 的 Apple 芯片，macOS 15 的 Intel）上测试通过；Retina 屏和多显示器还没有测过，欢迎反馈。
 
 1. 按下文「构建 macOS 版」得到 `FlyingSword-mac-arm64.zip`（Apple 芯片）或 `FlyingSword-mac-x64.zip`（Intel），解压后把 `FlyingSword.app` 拖进「应用程序」。
 2. 程序没有付费的开发者签名，第一次打开会被系统拦下。到「系统设置 → 隐私与安全性」点「仍要打开」，或在终端执行：
