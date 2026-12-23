@@ -112,7 +112,7 @@ namespace FlyingSwordTrail
         public void RenderFrame(SwordTrailEngine engine, double now)
         {
             if (!engine.IntersectsMonitor(_monitor)) { ClearNow(); return; }
-            engine.RenderTo(_layers, _monitor.Left, _monitor.Top, 1.0, 1.0, _monitor.Width, _monitor.Height, now);
+            engine.RenderTo(_layers, _monitor.Left, _monitor.Top, 1.0, 1.0, _monitor.Width, _monitor.Height, now, _monitor.PixelScale);
             SetPicture(_layers.Snapshot());
         }
 
@@ -123,7 +123,7 @@ namespace FlyingSwordTrail
     internal class SwordPointer : PictureWindow
     {
         private readonly List<SKPicture> _frames = new List<SKPicture>();
-        private readonly double _frameTime;
+        private readonly double _frameTime = 0.05;
         private readonly double _hotX, _hotY;
         private int _shown = -1;
         private double _x = double.NaN, _y;
@@ -132,28 +132,40 @@ namespace FlyingSwordTrail
         public SwordPointer(string aniPath, double size) : base(size, size)
         {
             // RIFF 'ACON': the 'anih' chunk has the frame time in 1/60 s, every 'icon' chunk is a complete .cur file.
-            byte[] d = File.ReadAllBytes(aniPath);
-            int i = 12;
-            while (i + 8 <= d.Length)
+            if (File.Exists(aniPath))
             {
-                string id = System.Text.Encoding.ASCII.GetString(d, i, 4);
-                int len = BitConverter.ToInt32(d, i + 4);
-                if (id == "LIST") { i += 12; continue; }
-                if (id == "anih") _frameTime = BitConverter.ToInt32(d, i + 8 + 28) / 60.0;
-                if (id == "icon")
+                byte[] d = File.ReadAllBytes(aniPath);
+                int i = 12;
+                while (i + 8 <= d.Length)
                 {
-                    using (SKBitmap bmp = SKBitmap.Decode(d.AsSpan(i + 8, len)))
-                    using (SKImage img = SKImage.FromBitmap(bmp))
-                    using (SKPictureRecorder rec = new SKPictureRecorder())
+                    string id = System.Text.Encoding.ASCII.GetString(d, i, 4);
+                    int len = BitConverter.ToInt32(d, i + 4);
+                    if (id == "LIST") { i += 12; continue; }
+                    if (id == "anih" && i + 8 + 32 <= d.Length)
                     {
-                        SKRect box = new SKRect(0, 0, (float)size, (float)size);
-                        rec.BeginRecording(box).DrawImage(img, box, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
-                        _frames.Add(rec.EndRecording());
-                        _hotX = BitConverter.ToUInt16(d, i + 8 + 10) * size / bmp.Width;
-                        _hotY = BitConverter.ToUInt16(d, i + 8 + 12) * size / bmp.Height;
+                        int jif = BitConverter.ToInt32(d, i + 8 + 28);
+                        if (jif > 0) _frameTime = jif / 60.0;
                     }
+                    if (id == "icon" && len > 14 && i + 8 + len <= d.Length)
+                    {
+                        using (SKBitmap bmp = SKBitmap.Decode(d.AsSpan(i + 8, len)))
+                        {
+                            if (bmp != null && bmp.Width > 0 && bmp.Height > 0)
+                            {
+                                using (SKImage img = SKImage.FromBitmap(bmp))
+                                using (SKPictureRecorder rec = new SKPictureRecorder())
+                                {
+                                    SKRect box = new SKRect(0, 0, (float)size, (float)size);
+                                    rec.BeginRecording(box).DrawImage(img, box, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+                                    _frames.Add(rec.EndRecording());
+                                    _hotX = BitConverter.ToUInt16(d, i + 8 + 10) * size / bmp.Width;
+                                    _hotY = BitConverter.ToUInt16(d, i + 8 + 12) * size / bmp.Height;
+                                }
+                            }
+                        }
+                    }
+                    i += 8 + len + (len & 1);
                 }
-                i += 8 + len + (len & 1);
             }
             Show();
             Desktop.MakeOverlay(this, 0, 0, size, size, true);
@@ -162,8 +174,11 @@ namespace FlyingSwordTrail
         /// <summary>animate: false keeps the current frame, so a resting mouse costs no drawing.</summary>
         public void Update(double x, double y, double now, bool animate)
         {
-            int frame = (int)(now / _frameTime) % _frames.Count;
-            if (frame != _shown && (animate || _shown < 0)) { _shown = frame; SetPicture(_frames[frame]); }
+            if (_frames.Count > 0)
+            {
+                int frame = (int)(now / _frameTime) % _frames.Count;
+                if (frame != _shown && (animate || _shown < 0)) { _shown = frame; SetPicture(_frames[frame]); }
+            }
             if (x == _x && y == _y) return;
             _x = x; _y = y;
             Desktop.Move(this, x - _hotX, y - _hotY);
@@ -181,7 +196,9 @@ namespace FlyingSwordTrail
         private TrayIcon _tray;
         private DispatcherTimer _poll;
         private bool _renderLoopActive;
-        private double _x, _y, _lastMove, _lastActivity, _lastPointerCheck;
+        private bool _rafPending;
+        private bool _rafStalled;
+        private double _x, _y, _lastMove, _lastActivity, _lastPointerCheck, _lastFrameTime;
         private uint _leftPresses, _rightPresses;
 
         private double Now { get { return _clock.Elapsed.TotalSeconds; } }
@@ -189,17 +206,29 @@ namespace FlyingSwordTrail
         public override void OnFrameworkInitializationCompleted()
         {
             Settings.Load();
+            _life = ApplicationLifetime as IClassicDesktopStyleApplicationLifetime;
+            if (_life != null)
+            {
+                _life.Exit += delegate
+                {
+                    if (_poll != null) _poll.Stop();
+                    Desktop.HidePointer(false);
+                    Desktop.PreventAppNap(false);
+                    TrayIcon.SetIcons(this, null);
+                    if (_tray != null) _tray.Dispose();
+                };
+            }
+
+            Desktop.PreventAppNap(true);
             _engine = new SwordTrailEngine(Program.BaseDir);
             _leftPresses = Desktop.Presses(true);
             _rightPresses = Desktop.Presses(false);
             SetupWindows();
-            SetupMenu();
+            try { SetupMenu(); }
+            catch (Exception ex) { Console.Error.WriteLine("SetupMenu failed: " + ex); }
 
-            _life = ApplicationLifetime as IClassicDesktopStyleApplicationLifetime;
-            _life.Exit += delegate { Desktop.HidePointer(false); };
-
-            // Finds out that the mouse started to move. The render loop takes over from there.
-            _poll = new DispatcherTimer(DispatcherPriority.Input);
+            // Drives idle mouse polling and acts as a watchdog if RequestAnimationFrame stalls on macOS.
+            _poll = new DispatcherTimer(DispatcherPriority.Normal);
             _poll.Interval = TimeSpan.FromMilliseconds(15);
             _poll.Tick += delegate { OnPoll(); };
             _poll.Start();
@@ -218,8 +247,11 @@ namespace FlyingSwordTrail
             foreach (Window w in old) w.Close();
             // The render loop runs on the first overlay, so it must start again on the new one.
             _renderLoopActive = false;
+            _rafPending = false;
+            _rafStalled = false;
             if (_overlays.Count > 0) _overlays[0].Screens.Changed += OnScreensChanged;
             SetupPointer();
+            if (_engine != null && _engine.HasActiveContent) WakeRenderLoop(Now);
         }
 
         private void OnScreensChanged(object sender, EventArgs e) { Dispatcher.UIThread.Post(SetupWindows); }
@@ -243,9 +275,29 @@ namespace FlyingSwordTrail
         {
             double now = Now;
             if (now - _lastPointerCheck > 0.5) { _lastPointerCheck = now; Desktop.KeepPointerHidden(); }
-            if (!_renderLoopActive && ReadMouse(now)) WakeRenderLoop(now);
-            double ms = IsResting(now) ? 50 : 15; // fewer wake-ups
-            if (_poll.Interval.TotalMilliseconds != ms) _poll.Interval = TimeSpan.FromMilliseconds(ms);
+
+            if (_renderLoopActive)
+            {
+                if (_rafStalled || now - _lastFrameTime >= 0.045)
+                {
+                    _rafStalled = true;
+                    StepAndRender(now, !_rafPending);
+                }
+            }
+            else if (ReadMouse(now) || _engine.HasActiveContent)
+            {
+                WakeRenderLoop(now);
+            }
+
+            TimeSpan target = (IsResting(now) && !_renderLoopActive && !_engine.HasActiveContent)
+                ? TimeSpan.FromMilliseconds(50)
+                : TimeSpan.FromMilliseconds(15);
+            if (_poll.Interval != target)
+            {
+                _poll.Stop();
+                _poll.Interval = target;
+                _poll.Start();
+            }
         }
 
         /// <summary>Feeds the engine and moves the sword. Returns true if the mouse did anything.</summary>
@@ -282,22 +334,47 @@ namespace FlyingSwordTrail
             _lastActivity = now;
             if (_renderLoopActive || _overlays.Count == 0) return;
             _renderLoopActive = true;
-            RequestFrame(_overlays[0]);
+            _rafStalled = false;
+            StepAndRender(now, true);
         }
 
         private void RequestFrame(Overlay host)
         {
-            host.RequestAnimationFrame(delegate { if (_overlays.Contains(host)) OnFrame(host); });
+            if (_rafPending) return;
+            _rafPending = true;
+            host.RequestAnimationFrame(delegate
+            {
+                _rafPending = false;
+                _rafStalled = false;
+                if (!_renderLoopActive || !_overlays.Contains(host)) return;
+                StepAndRender(Now, true);
+            });
         }
 
-        private void OnFrame(Overlay host)
+        private void StepAndRender(double now, bool scheduleRaf)
         {
-            double now = Now;
-            ReadMouse(now);
-            _engine.StepPhysics(now);
-            foreach (Overlay o in _overlays) o.RenderFrame(_engine, now);
-            if (_engine.HasActiveContent || now - _lastActivity < 0.30) RequestFrame(host);
-            else _renderLoopActive = false;
+            _lastFrameTime = now;
+            try
+            {
+                ReadMouse(now);
+                _engine.StepPhysics(now);
+                foreach (Overlay o in _overlays) o.RenderFrame(_engine, now);
+                if (_engine.HasActiveContent || now - _lastActivity < 0.30)
+                {
+                    if (scheduleRaf && _overlays.Count > 0) RequestFrame(_overlays[0]);
+                }
+                else
+                {
+                    _renderLoopActive = false;
+                    _rafStalled = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("RenderFrame error: " + ex);
+                _renderLoopActive = false;
+                _rafStalled = false;
+            }
         }
 
         // ---- menu ----
@@ -326,7 +403,7 @@ namespace FlyingSwordTrail
         {
             NativeMenu menu = new NativeMenu();
             Item(menu, "剑尾特效", ToggleTrail, delegate { return _engine.Enabled; });
-            Item(menu, "飞剑指针（代替系统鼠标箭头）", delegate { Settings.SwordPointer = !Settings.SwordPointer; Settings.Save(); SetupPointer(); }, delegate { return Settings.SwordPointer; });
+            Item(menu, "飞剑指针（代替系统鼠标箭头）", delegate { Settings.SwordPointer = !Settings.SwordPointer; Settings.Save(); _engine.RefreshTailOffset(); SetupPointer(); }, delegate { return Settings.SwordPointer; });
 
             NativeMenu style = Sub(menu, "切换飞剑类型 (5把神剑)");
             foreach (string key in SwordTheme.AllKeys)
@@ -370,9 +447,9 @@ namespace FlyingSwordTrail
             Item(menu, "退出并恢复系统鼠标", delegate { _life.Shutdown(); });
             foreach (Action a in _checks) a();
 
-            _tray = new TrayIcon { ToolTipText = "仙侠飞剑鼠标 · 剑尾 & 画三圈剑阵", Menu = menu };
+            _tray = new TrayIcon { ToolTipText = "仙侠飞剑鼠标 · 剑尾 & 画三圈剑阵", Menu = menu, IsVisible = true };
             UpdateTrayImage();
-            _tray.IsVisible = true;
+            TrayIcon.SetIcons(this, new TrayIcons { _tray });
         }
 
         private void AddSize(NativeMenu m, string text, int size)
@@ -397,7 +474,33 @@ namespace FlyingSwordTrail
 
         private void UpdateTrayImage()
         {
-            _tray.Icon = new WindowIcon(Path.Combine(Program.BaseDir, "cursors", Settings.Style, "cursor_160.png"));
+            if (_tray == null) return;
+            string path = Path.Combine(Program.BaseDir, "cursors", Settings.Style, "cursor_160.png");
+            if (!File.Exists(path)) return;
+            try
+            {
+                using (SKBitmap src = SKBitmap.Decode(path))
+                {
+                    if (src != null)
+                    {
+                        // 36x36 = 18pt @2x Retina, sized cleanly for the 22pt macOS menu bar.
+                        SKImageInfo info = new SKImageInfo(36, 36, SKColorType.Bgra8888, SKAlphaType.Premul);
+                        using (SKBitmap dst = new SKBitmap(info))
+                        {
+                            src.ScalePixels(dst, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+                            using (SKImage img = SKImage.FromBitmap(dst))
+                            using (SKData data = img.Encode(SKEncodedImageFormat.Png, 100))
+                            using (MemoryStream ms = new MemoryStream(data.ToArray()))
+                            {
+                                _tray.Icon = new WindowIcon(ms);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            _tray.Icon = new WindowIcon(path);
         }
 
         private void ApplyStyle(string key)
@@ -439,14 +542,31 @@ namespace FlyingSwordTrail
 
         public static void Toggle()
         {
-            if (IsEnabled) { File.Delete(PlistPath); return; }
+            if (IsEnabled)
+            {
+                try
+                {
+                    using (Process p = Process.Start(new ProcessStartInfo("/bin/launchctl", "unload \"" + PlistPath + "\"")
+                    {
+                        UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+                    }))
+                    {
+                        if (p != null) p.WaitForExit(1500);
+                    }
+                }
+                catch { }
+                File.Delete(PlistPath);
+                return;
+            }
+            string exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe)) return;
             Directory.CreateDirectory(Path.GetDirectoryName(PlistPath));
             File.WriteAllText(PlistPath,
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
                 "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" +
                 "<plist version=\"1.0\"><dict>\n" +
                 "<key>Label</key><string>" + Label + "</string>\n" +
-                "<key>ProgramArguments</key><array><string>" + System.Security.SecurityElement.Escape(Environment.ProcessPath) + "</string></array>\n" +
+                "<key>ProgramArguments</key><array><string>" + System.Security.SecurityElement.Escape(exe) + "</string></array>\n" +
                 "<key>RunAtLoad</key><true/>\n" +
                 "</dict></plist>\n");
         }
@@ -457,11 +577,28 @@ namespace FlyingSwordTrail
         /// <summary>Folder with cursors/ and effects/.</summary>
         public static string BaseDir { get; private set; }
 
+        private static string ResolveBaseDir()
+        {
+            // In the .app bundle the program is in Contents/MacOS and its data in Contents/Resources.
+            string res = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Resources"));
+            if (Directory.Exists(Path.Combine(res, "cursors"))) return res;
+            // Fallback for local development (`dotnet run` from mac/ or repo root).
+            foreach (string start in new string[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
+            {
+                DirectoryInfo dir = new DirectoryInfo(start);
+                for (int i = 0; i < 6 && dir != null; i++, dir = dir.Parent)
+                {
+                    if (Directory.Exists(Path.Combine(dir.FullName, "cursors")) && Directory.Exists(Path.Combine(dir.FullName, "effects")))
+                        return dir.FullName;
+                }
+            }
+            return res;
+        }
+
         [STAThread]
         public static int Main(string[] args)
         {
-            // In the .app bundle the program is in Contents/MacOS and its data in Contents/Resources.
-            BaseDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Resources"));
+            BaseDir = ResolveBaseDir();
             if (args.Length >= 2 && args[0] == "--preview-array")
             {
                 FlyingSwordApp.RenderArrayPreview(args[1], BaseDir);

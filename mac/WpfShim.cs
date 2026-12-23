@@ -95,7 +95,7 @@ namespace System.Windows.Media
     public abstract class Brush : Freezable
     {
         public double Opacity = 1.0;
-        internal byte Alpha { get { return (byte)Math.Round(Opacity * 255.0); } }
+        internal byte Alpha { get { return (byte)Math.Round(Math.Clamp(Opacity, 0.0, 1.0) * 255.0); } }
         internal abstract void Apply(SKPaint paint, SKRect bounds);
     }
 
@@ -103,7 +103,11 @@ namespace System.Windows.Media
     {
         public readonly Color Color;
         public SolidColorBrush(Color c) { Color = c; }
-        internal override void Apply(SKPaint paint, SKRect bounds) { paint.Color = Color.Sk; }
+        internal override void Apply(SKPaint paint, SKRect bounds)
+        {
+            byte a = (byte)Math.Round(Color.A * Math.Clamp(Opacity, 0.0, 1.0));
+            paint.Color = new SKColor(Color.R, Color.G, Color.B, a);
+        }
     }
 
     public class GradientStop
@@ -132,6 +136,7 @@ namespace System.Windows.Media
             // A unit circle stretched over the shape, like the relative mapping of WPF.
             SKMatrix map = new SKMatrix(r.Width * 0.5f, 0, r.MidX, 0, r.Height * 0.5f, r.MidY, 0, 0, 1);
             paint.Shader = SKShader.CreateRadialGradient(new SKPoint(0, 0), 1f, colors, pos, SKShaderTileMode.Clamp, map);
+            paint.Color = SKColors.White.WithAlpha(Alpha);
         }
     }
 
@@ -496,8 +501,9 @@ namespace System.Windows.Media.Media3D
             if (Geometry == null) return;
             ImageBrush brush = (ImageBrush)Material.Brush;
             int n = Geometry.Positions.Count, w = brush.ImageSource.PixelWidth, h = brush.ImageSource.PixelHeight;
+            byte a = brush.Alpha;
             SKPoint[] pos = new SKPoint[n], uv = new SKPoint[n];
-            SKColor[] light = Geometry.Normals == null ? null : new SKColor[n];
+            SKColor[] light = (Geometry.Normals != null || a < 255) ? new SKColor[n] : null;
             for (int i = 0; i < n; i++)
             {
                 Point3D p = Geometry.Positions[i];
@@ -505,8 +511,8 @@ namespace System.Windows.Media.Media3D
                 pos[i] = new SKPoint((float)p.X, (float)-p.Y);
                 uv[i] = new SKPoint((float)(t.X * w), (float)(t.Y * h));
                 if (light == null) continue;
-                byte v = (byte)Math.Round(Math.Abs(Geometry.Normals[i].Z) * 255.0);
-                light[i] = new SKColor(v, v, v);
+                byte v = Geometry.Normals == null ? (byte)255 : (byte)Math.Round(Math.Abs(Geometry.Normals[i].Z) * 255.0);
+                light[i] = new SKColor(v, v, v, a);
             }
             ushort[] idx = new ushort[Geometry.TriangleIndices.Count];
             for (int i = 0; i < idx.Length; i++) idx[i] = checked((ushort)Geometry.TriangleIndices[i]);
@@ -514,6 +520,8 @@ namespace System.Windows.Media.Media3D
             using (SKVertices mesh = SKVertices.CreateCopy(SKVertexMode.Triangles, pos, uv, light, idx))
             {
                 brush.Apply(paint, default(SKRect));
+                // Vertex colors already carry brush.Alpha; keep paint opaque for deterministic alpha across Skia backends.
+                if (light != null) paint.Color = SKColors.White;
                 canvas.DrawVertices(mesh, SKBlendMode.Modulate, paint);
             }
         }

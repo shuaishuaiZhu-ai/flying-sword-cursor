@@ -166,6 +166,7 @@ namespace FlyingSwordTrail
     {
         public int Left, Top, Right, Bottom;
         public double DpiX, DpiY;
+        public double PixelScale = 1.0;
         public bool IsPrimary;
         public int Width { get { return Right - Left; } }
         public int Height { get { return Bottom - Top; } }
@@ -851,7 +852,7 @@ namespace FlyingSwordTrail
         private double _lock, _launch;
 
         // View of the current frame
-        private double _cx, _cy, _sc, _base, _pan, _st, _ct, _sy, _cyaw;
+        private double _cx, _cy, _sc, _base, _pan, _st, _ct, _sy, _cyaw, _pixelScale = 1.0;
 
         /// <summary>Theme colour of polished stone and metal: darker and less neon than the glow.</summary>
         public static Color Deep(Color c)
@@ -1053,7 +1054,7 @@ namespace FlyingSwordTrail
             if (CenterY + R > maxY) maxY = CenterY + R;
         }
 
-        public void Draw(EffectLayers layers, double originX, double originY, double scaleX, double scaleY, double width, double height, double now, ArrayAssets assets)
+        public void Draw(EffectLayers layers, double originX, double originY, double scaleX, double scaleY, double width, double height, double now, ArrayAssets assets, double pixelScale = 1.0)
         {
             double age = now - StartTime;
             if (!IsActive || age < 0.0 || age >= Duration)
@@ -1061,6 +1062,7 @@ namespace FlyingSwordTrail
                 layers.Back.Clear(); layers.Swords.Clear(); layers.ArrayFront.Clear();
                 return;
             }
+            _pixelScale = pixelScale > 1.0 ? pixelScale : 1.0;
 
             double windUp = Clamp((age - (_launch - WindUp)) / WindUp, 0.0, 1.0);
             double sinceLaunch = age - _launch;
@@ -1257,7 +1259,7 @@ namespace FlyingSwordTrail
                 {
                     Drawn s = _drawn[i];
                     double mid = Clamp(s.P.Hz + s.P.Az * s.Def.Len * 0.5, -5000.0, NearLimit);
-                    BitmapSource b = assets.Sword(s.Def.Theme.Key, 1.05 * s.Def.Len * _sc * CameraDistance / (CameraDistance - mid));
+                    BitmapSource b = assets.Sword(s.Def.Theme.Key, 1.05 * s.Def.Len * _sc * CameraDistance / (CameraDistance - mid) * _pixelScale);
                     if (b != sheet)
                     {
                         if (sheet != null) mesh.EndBatch();
@@ -2295,6 +2297,11 @@ namespace FlyingSwordTrail
 #if MAC
         public static string DetectCurrentStyleKey() { return Settings.Style; }
         public static int ReadCursorBaseSize() { return Settings.Size; }
+        public static double DetectRenderedCursorPx()
+        {
+            // SwordPointer renders at Settings.Size * 1.25 points; fall back to standard macOS pointer size when disabled.
+            return Settings.SwordPointer ? Settings.Size * 1.25 : 28.0;
+        }
 #else
         public static string DetectCurrentStyleKey()
         {
@@ -2341,7 +2348,6 @@ namespace FlyingSwordTrail
             catch { }
             return baseSize;
         }
-#endif
 
         public static double DetectRenderedCursorPx()
         {
@@ -2358,6 +2364,7 @@ namespace FlyingSwordTrail
             catch { }
             return baseSize * dpiScale;
         }
+#endif
 
         private double GetMaxTrailLife(bool boosted)
         {
@@ -2662,7 +2669,7 @@ namespace FlyingSwordTrail
         /// Renders one monitor. Layers without content are cleared once and then left untouched.
         /// </summary>
         /// <summary>width and height are the size of the window in DIPs.</summary>
-        public void RenderTo(EffectLayers layers, double originX, double originY, double scaleX, double scaleY, double width, double height, double now)
+        public void RenderTo(EffectLayers layers, double originX, double originY, double scaleX, double scaleY, double width, double height, double now, double pixelScale = 1.0)
         {
             List<TrailSample> samplesCopy;
             List<SparkParticle> particlesCopy;
@@ -2687,7 +2694,7 @@ namespace FlyingSwordTrail
             // 0. Epic Screen-Wide Sword Array (rendered cleanly beneath the cursor trail!)
             //    plus the subtle Gesture Charge Ring while spinning circles #2 -> #3!
             //    The charge ring only shows while no array is running, so both can use the same layer.
-            ArrayEffect.Draw(layers, originX, originY, scaleX, scaleY, width, height, now, Assets);
+            ArrayEffect.Draw(layers, originX, originY, scaleX, scaleY, width, height, now, Assets, pixelScale);
             if (drawCharge)
             {
                 using (DrawingContext dc = layers.Back.Open())

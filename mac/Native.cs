@@ -27,7 +27,7 @@ namespace FlyingSwordTrail
                 list.Add(new MonitorInfoData
                 {
                     Left = (int)r.X, Top = (int)r.Y, Right = (int)(r.X + r.Width), Bottom = (int)(r.Y + r.Height),
-                    DpiX = 96, DpiY = 96, IsPrimary = ids[i] == Mac.CGMainDisplayID()
+                    DpiX = 96, DpiY = 96, PixelScale = Mac.DisplayScale(ids[i]), IsPrimary = ids[i] == Mac.CGMainDisplayID()
                 });
             }
             return list;
@@ -54,12 +54,20 @@ namespace FlyingSwordTrail
         private const long OverlayLevel = 1000;
 
         // Polling needs no privacy permission. An event tap would need one.
+        // NSEvent.mouseLocation queries WindowServer live (including CGWarpMouseCursorPosition) without stale CGEvent caches.
         public static bool CursorPosition(out double x, out double y)
         {
+            Mac.CGPoint p;
+            if (Mac.TryMouseLocation(out p))
+            {
+                x = p.X;
+                y = Flip(p.Y);
+                return true;
+            }
             x = y = 0.0;
             IntPtr e = Mac.CGEventCreate(IntPtr.Zero);
             if (e == IntPtr.Zero) return false;
-            Mac.CGPoint p = Mac.CGEventGetLocation(e);
+            p = Mac.CGEventGetLocation(e);
             Mac.CFRelease(e);
             x = p.X; y = p.Y;
             return true;
@@ -99,6 +107,46 @@ namespace FlyingSwordTrail
         }
 
         /// <summary>
+        /// Disables macOS App Nap so timers and mouse tracking are not throttled in the background,
+        /// while still allowing the Mac to enter idle system sleep normally.
+        /// </summary>
+        public static void PreventAppNap(bool enable)
+        {
+            try
+            {
+                IntPtr cls = Mac.GetClass("NSProcessInfo");
+                if (cls == IntPtr.Zero) return;
+                IntPtr info = Mac.CallPtr(cls, "processInfo");
+                if (info == IntPtr.Zero) return;
+                if (enable)
+                {
+                    if (_appNapActivity != IntPtr.Zero) return;
+                    // NSActivityUserInitiatedAllowingIdleSystemSleep (0x00EFFFFF)
+                    IntPtr reason = Mac.CFStringCreateWithCString(IntPtr.Zero, "FlyingSwordTrail pointer and overlay tracking", Mac.Utf8);
+                    try
+                    {
+                        IntPtr token = Mac.BeginActivity(info, 0x00EFFFFFUL, reason);
+                        if (token != IntPtr.Zero)
+                        {
+                            Mac.Retain(token);
+                            _appNapActivity = token;
+                        }
+                    }
+                    finally { if (reason != IntPtr.Zero) Mac.CFRelease(reason); }
+                }
+                else if (_appNapActivity != IntPtr.Zero)
+                {
+                    IntPtr token = _appNapActivity;
+                    _appNapActivity = IntPtr.Zero;
+                    Mac.EndActivity(info, token);
+                    Mac.Release(token);
+                }
+            }
+            catch { }
+        }
+        private static IntPtr _appNapActivity;
+
+        /// <summary>
         /// Hides or shows the system pointer. macOS has no public way to replace it.
         /// "SetsCursorInBackground" is private. Without it only the frontmost app can hide the pointer.
         /// macOS shows the pointer again by itself when this process ends, even after a crash.
@@ -108,17 +156,25 @@ namespace FlyingSwordTrail
             if (hide == _hidden) return;
             _hidden = hide;
             if (!hide) { Mac.CGDisplayShowCursor(Mac.CGMainDisplayID()); return; }
+            EnableBackgroundCursor();
+            Mac.CGDisplayHideCursor(Mac.CGMainDisplayID());
+        }
+        private static bool _hidden;
+
+        private static void EnableBackgroundCursor()
+        {
             try
             {
                 int cid = Mac.CGSMainConnectionID();
                 IntPtr key = Mac.CFStringCreateWithCString(IntPtr.Zero, "SetsCursorInBackground", Mac.Utf8);
-                Mac.CGSSetConnectionProperty(cid, cid, key, Mac.True);
-                Mac.CFRelease(key);
+                if (key != IntPtr.Zero)
+                {
+                    try { Mac.CGSSetConnectionProperty(cid, cid, key, Mac.True); }
+                    finally { Mac.CFRelease(key); }
+                }
             }
             catch (EntryPointNotFoundException) { } // the pointer then stays visible on top of the sword
-            Mac.CGDisplayHideCursor(Mac.CGMainDisplayID());
         }
-        private static bool _hidden;
 
         /// <summary>Other apps and the Dock can bring the pointer back. Hides it again.</summary>
         public static void KeepPointerHidden()
@@ -145,6 +201,10 @@ namespace FlyingSwordTrail
         [DllImport(CG)] public static extern int CGGetActiveDisplayList(uint max, [Out] uint[] ids, out uint count);
         [DllImport(CG)] public static extern CGRect CGDisplayBounds(uint display);
         [DllImport(CG)] public static extern uint CGMainDisplayID();
+        [DllImport(CG)] public static extern IntPtr CGDisplayCopyDisplayMode(uint display);
+        [DllImport(CG)] public static extern ulong CGDisplayModeGetWidth(IntPtr mode);
+        [DllImport(CG)] public static extern ulong CGDisplayModeGetPixelWidth(IntPtr mode);
+        [DllImport(CG)] public static extern void CGDisplayModeRelease(IntPtr mode);
         [DllImport(CG)] public static extern IntPtr CGEventCreate(IntPtr source);
         [DllImport(CG)] public static extern CGPoint CGEventGetLocation(IntPtr e);
         [DllImport(CG)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool CGEventSourceButtonState(int state, uint button);
@@ -157,15 +217,63 @@ namespace FlyingSwordTrail
         [DllImport(CF)] public static extern void CFRelease(IntPtr o);
         [DllImport(CF)] public static extern IntPtr CFStringCreateWithCString(IntPtr alloc, [MarshalAs(UnmanagedType.LPUTF8Str)] string s, uint encoding);
 
+        private static IntPtr _cfTrue;
         /// <summary>kCFBooleanTrue</summary>
-        public static IntPtr True { get { return Marshal.ReadIntPtr(NativeLibrary.GetExport(NativeLibrary.Load(CF), "kCFBooleanTrue")); } }
+        public static IntPtr True
+        {
+            get
+            {
+                if (_cfTrue == IntPtr.Zero)
+                    _cfTrue = Marshal.ReadIntPtr(NativeLibrary.GetExport(NativeLibrary.Load(CF), "kCFBooleanTrue"));
+                return _cfTrue;
+            }
+        }
 
+        public static double DisplayScale(uint display)
+        {
+            IntPtr mode = CGDisplayCopyDisplayMode(display);
+            if (mode == IntPtr.Zero) return 1.0;
+            try
+            {
+                ulong w = CGDisplayModeGetWidth(mode);
+                ulong pw = CGDisplayModeGetPixelWidth(mode);
+                if (w > 0 && pw > w) return Math.Clamp((double)pw / w, 1.0, 4.0);
+                return 1.0;
+            }
+            finally { CGDisplayModeRelease(mode); }
+        }
+
+        [DllImport(ObjC)] private static extern IntPtr objc_getClass(string name);
         [DllImport(ObjC)] private static extern IntPtr sel_registerName(string name);
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendVoid(IntPtr obj, IntPtr sel);
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendVoidPtr(IntPtr obj, IntPtr sel, IntPtr v);
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern IntPtr SendRetPtr(IntPtr obj, IntPtr sel);
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern IntPtr SendULongPtrRetPtr(IntPtr obj, IntPtr sel, ulong a, IntPtr b);
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern CGPoint SendRetPoint(IntPtr obj, IntPtr sel);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendBool(IntPtr obj, IntPtr sel, [MarshalAs(UnmanagedType.I1)] bool v);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendLong(IntPtr obj, IntPtr sel, long v);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendPoint(IntPtr obj, IntPtr sel, CGPoint p);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendRect(IntPtr obj, IntPtr sel, CGRect r, [MarshalAs(UnmanagedType.I1)] bool display);
 
+        private static IntPtr _nsEventClass, _selMouseLocation;
+        public static bool TryMouseLocation(out CGPoint p)
+        {
+            p = default(CGPoint);
+            IntPtr cls = _nsEventClass;
+            if (cls == IntPtr.Zero) cls = _nsEventClass = objc_getClass("NSEvent");
+            if (cls == IntPtr.Zero) return false;
+            IntPtr sel = _selMouseLocation;
+            if (sel == IntPtr.Zero) sel = _selMouseLocation = sel_registerName("mouseLocation");
+            p = SendRetPoint(cls, sel);
+            return true;
+        }
+
+        public static IntPtr GetClass(string name) { return objc_getClass(name); }
+        public static IntPtr CallPtr(IntPtr obj, string sel) { return SendRetPtr(obj, sel_registerName(sel)); }
+        public static IntPtr BeginActivity(IntPtr info, ulong options, IntPtr reason) { return SendULongPtrRetPtr(info, sel_registerName("beginActivityWithOptions:reason:"), options, reason); }
+        public static void EndActivity(IntPtr info, IntPtr token) { SendVoidPtr(info, sel_registerName("endActivity:"), token); }
+        public static void Retain(IntPtr obj) { SendRetPtr(obj, sel_registerName("retain")); }
+        public static void Release(IntPtr obj) { SendVoid(obj, sel_registerName("release")); }
         public static void Send(IntPtr obj, string sel, bool v) { SendBool(obj, sel_registerName(sel), v); }
         public static void Send(IntPtr obj, string sel, long v) { SendLong(obj, sel_registerName(sel), v); }
         public static void SetTopLeft(IntPtr win, CGPoint p) { SendPoint(win, sel_registerName("setFrameTopLeftPoint:"), p); }
