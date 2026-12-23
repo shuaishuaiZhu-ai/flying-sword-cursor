@@ -10,3 +10,8 @@ src/__pycache__/
 *.pyc
 *.log
 *.tmp
+
+# macOS build output
+mac/bin/
+mac/obj/
+mac/dist/

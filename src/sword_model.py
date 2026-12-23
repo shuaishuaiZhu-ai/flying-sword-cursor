@@ -219,9 +219,9 @@ def bamboo_sword(k, hw):
     ub, ug = 0.735, 0.765
     tm = u / ub
     on = (u >= 0) & (u <= ub + 0.01)
-    steel = mat((15, 70, 55), metal=1, rough=0.24)
-    jade = mat((5, 60, 38), rough=0.10, trans=0.16)
-    lip = mat((40, 150, 112), rough=0.10, trans=0.30)
+    steel = mat((18, 80, 72), metal=1, rough=0.24)
+    jade = mat((30, 124, 100), metal=1, rough=0.14)
+    lip = mat((120, 215, 170), metal=1, rough=0.16)
     gold = mat((255, 200, 84), metal=1, rough=0.18)
     w = 0.0300 * k * np.clip(tm / 0.115, 0, 1) ** 0.62 * (0.94 + 0.06 * np.clip(tm, 0, 1))
     s = np.abs(x) / np.maximum(w, 1e-6)
@@ -240,10 +240,10 @@ def bamboo_sword(k, hw):
     M.lathe([(ug - 0.011, 0.040 * k), (ug - 0.006, 0.052 * k), (ug + 0.005, 0.052 * k), (ug + 0.010, 0.036 * k)], jade)
     M.lathe([(ug - 0.0045, 0.0560 * k), (ug + 0.0035, 0.0560 * k)], gold)
     # Turned grip: a slim stem with close rings. It must stay slim, or the 72 grips of the wheel merge into a sheet.
-    M.lathe([(ug + 0.008, 0.0165 * k), (0.86, 0.0120 * k), (0.962, 0.0128 * k)], jade)
+    M.lathe([(ug + 0.008, 0.0180 * k), (0.86, 0.0142 * k), (0.962, 0.0148 * k)], jade)
     for i in range(12):
         ru, big = ug + 0.024 + i * 0.0152, i % 4 == 0
-        q = (0.0190 if big else 0.0152) * k
+        q = (0.0218 if big else 0.0186) * k
         M.lathe([(ru - 0.0048, q * 0.78), (ru - 0.0014, q), (ru + 0.0014, q), (ru + 0.0048, q * 0.78)], lip if big else jade)
     M.lathe([(0.958, 0.0125 * k), (0.976, 0.0165 * k), (0.984, 0.0270 * k), (0.996, 0.0270 * k), (1.0, 0.0200 * k)], jade)
     M.lathe([(0.988, 0.0285 * k), (0.993, 0.0285 * k)], gold)
