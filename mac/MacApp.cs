@@ -567,22 +567,8 @@ namespace FlyingSwordTrail
 
         public static void Toggle()
         {
-            if (IsEnabled)
-            {
-                try
-                {
-                    using (Process p = Process.Start(new ProcessStartInfo("/bin/launchctl", "unload \"" + PlistPath + "\"")
-                    {
-                        UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
-                    }))
-                    {
-                        if (p != null) p.WaitForExit(1500);
-                    }
-                }
-                catch { }
-                File.Delete(PlistPath);
-                return;
-            }
+            // Only delete the file. "launchctl unload" would kill this process if the agent started it.
+            if (IsEnabled) { File.Delete(PlistPath); return; }
             string exe = Environment.ProcessPath;
             if (string.IsNullOrEmpty(exe)) return;
             Directory.CreateDirectory(Path.GetDirectoryName(PlistPath));
