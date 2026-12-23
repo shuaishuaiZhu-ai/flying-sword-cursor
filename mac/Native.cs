@@ -180,13 +180,13 @@ namespace FlyingSwordTrail
 
         private static bool _cursorVisibleApiMissing;
 
-        /// <summary>Other apps and the Dock can bring the pointer back. Hides it again.</summary>
+        /// <summary>A click in another app brings the pointer back. Hides it again.</summary>
         public static void KeepPointerHidden()
         {
             if (!_hidden || _cursorVisibleApiMissing) return;
             try
             {
-                if (!Mac.CGCursorIsVisible()) return;
+                if (Mac.CGCursorIsVisible() == 0) return;
                 // Hide calls are counted. Show first, so that one show is always enough to undo them.
                 HidePointer(false);
                 HidePointer(true);
@@ -195,7 +195,6 @@ namespace FlyingSwordTrail
             {
                 _cursorVisibleApiMissing = true;
             }
-            catch { }
         }
     }
 
@@ -225,7 +224,8 @@ namespace FlyingSwordTrail
         [DllImport(CG)] public static extern uint CGEventSourceCounterForEventType(int state, uint type);
         [DllImport(CG)] public static extern int CGDisplayHideCursor(uint display);
         [DllImport(CG)] public static extern int CGDisplayShowCursor(uint display);
-        [DllImport(CG)] [return: MarshalAs(UnmanagedType.I4)] public static extern bool CGCursorIsVisible();
+        // boolean_t has 4 bytes. .NET throws on every call if this returns bool marshalled as I4.
+        [DllImport(CG)] public static extern int CGCursorIsVisible();
         [DllImport(CG)] public static extern int CGSMainConnectionID();
         [DllImport(CG)] public static extern int CGSSetConnectionProperty(int cid, int target, IntPtr key, IntPtr value);
         [DllImport(CF)] public static extern void CFRelease(IntPtr o);
