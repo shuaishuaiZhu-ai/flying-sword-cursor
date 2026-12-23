@@ -5,13 +5,16 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
+// MAC is defined by mac/FlyingSwordTrail.Mac.csproj. That build shares the effects and replaces the desktop integration.
+#if !MAC
+using System.Windows.Interop;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
+#endif
 
 namespace FlyingSwordTrail
 {
@@ -450,7 +453,9 @@ namespace FlyingSwordTrail
                 {
                     Petals();
                     Tinted("mist", gold, gold);
+                    Tinted("streak", SwordArrayEffect.Pale(prim), SwordArrayEffect.Pale(prim));
                     Tinted("dageng_arcs", prim, SwordArrayEffect.White);
+                    Tinted("dageng_arcs", gold, SwordArrayEffect.White);
                     Tinted("needle", gold, gold);
                 }
                 Solid("dageng_rim", SwordArrayEffect.Deep(prim));
@@ -638,10 +643,11 @@ namespace FlyingSwordTrail
         public readonly Viewport3DVisual Visual = new Viewport3DVisual();
         private readonly Model3DGroup _batches = new Model3DGroup();
         private Material _material;
-        private Point3DCollection _pos;
-        private PointCollection _uv;
-        private Vector3DCollection _light;
-        private Int32Collection _idx;
+        // Plain lists, turned into WPF collections once per batch. Adding to those one by one is several times slower.
+        private readonly List<Point3D> _pos = new List<Point3D>(4096);
+        private readonly List<Point> _uv = new List<Point>(4096);
+        private readonly List<Vector3D> _light = new List<Vector3D>(4096);
+        private readonly List<int> _idx = new List<int>(16384);
         private int _rows;
         private bool _isEmpty = true;
 
@@ -694,10 +700,7 @@ namespace FlyingSwordTrail
                 _material.Freeze();
                 _materials[key] = _material;
             }
-            _pos = new Point3DCollection(1024);
-            _uv = new PointCollection(1024);
-            _light = new Vector3DCollection(1024);
-            _idx = new Int32Collection(3072);
+            _pos.Clear(); _uv.Clear(); _light.Clear(); _idx.Clear();
         }
 
         /// <summary>One cross-section of a strip: centre, half-width vector, and the texture coordinates of both ends.
@@ -757,10 +760,10 @@ namespace FlyingSwordTrail
         {
             if (_material == null || _idx.Count == 0) return;
             MeshGeometry3D mesh = new MeshGeometry3D();
-            mesh.Positions = _pos;
-            mesh.TextureCoordinates = _uv;
-            mesh.Normals = _light;
-            mesh.TriangleIndices = _idx;
+            mesh.Positions = new Point3DCollection(_pos);
+            mesh.TextureCoordinates = new PointCollection(_uv);
+            mesh.Normals = new Vector3DCollection(_light);
+            mesh.TriangleIndices = new Int32Collection(_idx);
             mesh.Freeze();
             GeometryModel3D m = new GeometryModel3D(mesh, _material);
             m.BackMaterial = _material; // the winding depends on where a sword points
@@ -813,6 +816,9 @@ namespace FlyingSwordTrail
 
         private class Mote { public double Angle, Speed, Phase, Slope, Size; public bool Gold; }
 
+        /// <summary>A streak of sword light. Out = false flies in with a stream, true flies out from the wheel.</summary>
+        private class Dart { public bool Out, Gold; public double Angle, Birth, Life, Radius, Ox, Oy, Oz, Size; }
+
         private class Petal { public double X, Y, Z, Vx, Vy, Size, Angle, Spin, FlipPhase, FlipSpeed; }
 
         public bool IsActive;
@@ -831,7 +837,7 @@ namespace FlyingSwordTrail
         private const double WindUp = 0.75;
 
         // 72-sword wheel: the grips form a closed ring around an opening of WheelRadius.
-        private const double WheelRadius = 165.0, WheelZ = -60.0, WheelElevation = 13.0, WheelSwordLen = 520.0;
+        private const double WheelRadius = 200.0, WheelZ = -60.0, WheelElevation = 13.0, WheelSwordLen = 490.0;
         private const double WindUpPull = 0.10; // how far the wheel contracts before the launch
         private const double GuardAt = 0.235; // guard position from the pommel, in sword lengths
         private const double InnerDiscRadius = 330.0; // Bagua and five elements
@@ -839,6 +845,7 @@ namespace FlyingSwordTrail
         private readonly List<SwordDef> _defs = new List<SwordDef>(128);
         private readonly List<Drawn> _drawn = new List<Drawn>(128);
         private readonly List<Mote> _motes = new List<Mote>(96);
+        private readonly List<Dart> _darts = new List<Dart>(512);
         private readonly List<Petal> _petals = new List<Petal>(48);
         private readonly Random _rng = new Random();
         private double _lock, _launch;
@@ -853,12 +860,15 @@ namespace FlyingSwordTrail
             return Color.FromRgb((byte)((c.R - gray) * 0.66), (byte)((c.G - gray) * 0.66), (byte)((c.B - gray) * 0.66));
         }
 
+        /// <summary>Light around flying swords. The pure theme colour looks like neon there.</summary>
+        public static Color Pale(Color c) { return SwordTrailEngine.LerpColor(c, White, 0.45); }
+
         /// <summary>Clouds in a colour opposite to the swords, so the swords stand out.</summary>
         public static BitmapSource Clouds(ArrayAssets assets, SwordTheme theme)
         {
             bool warm = theme.RunePrimary.R > theme.RunePrimary.B;
-            return warm ? assets.Tinted("clouds", Color.FromRgb(74, 92, 128), Color.FromRgb(170, 190, 225))
-                        : assets.Tinted("clouds", Color.FromRgb(138, 92, 66), Color.FromRgb(236, 178, 134));
+            return warm ? assets.Tinted("clouds", Color.FromRgb(78, 98, 138), Color.FromRgb(205, 222, 250))
+                        : assets.Tinted("clouds", Color.FromRgb(150, 102, 76), Color.FromRgb(255, 214, 174));
         }
 
         public static Color GoldFor(ArrayFormation formation, SwordTheme theme)
@@ -899,18 +909,18 @@ namespace FlyingSwordTrail
             Formation = formation;
             Theme = theme;
             bool lotus = formation == ArrayFormation.HeavenCrown;
-            Duration = lotus ? 7.4 : 5.3;
+            Duration = lotus ? 7.15 : 5.3;
             _lock = lotus ? 2.35 : 1.45;
             _launch = lotus ? 5.95 : 3.95;
 
             _defs.Clear();
             if (lotus)
             {
-                List<SwordDef> wheel = AddRing(theme, 2, 72, 0.0, WheelRadius, WheelZ, WheelElevation, WheelSwordLen, 0.13);
+                List<SwordDef> wheel = AddRing(theme, 2, 72, 0.0, WheelRadius, WheelZ, WheelElevation, WheelSwordLen, 0.17);
                 for (int i = 0; i < wheel.Count; i++) { wheel[i].Wheel = true; JoinStream(wheel[i], i / 12, 6, 0.05 + 0.088 * (i % 12) + 0.03 * (i / 12), 0.40 * (i / 36.0 % 1.0) + 0.16 * _rng.NextDouble()); }
                 // Loose swords hang around the wheel: small ones behind it, large ones in front.
-                List<SwordDef> loose = AddRing(theme, 1, 26, 0.5, 700, -260, 4, 430, 0.07);
-                loose.AddRange(AddRing(theme, 3, 14, 0.3, 860, 130, 8, 500, 0.05));
+                List<SwordDef> loose = AddRing(theme, 1, 34, 0.5, 700, -260, 4, 430, 0.07);
+                loose.AddRange(AddRing(theme, 3, 18, 0.3, 860, 130, 8, 500, 0.05));
                 for (int i = 0; i < loose.Count; i++)
                 {
                     SwordDef d = loose[i];
@@ -956,6 +966,23 @@ namespace FlyingSwordTrail
                 _motes.Add(m);
             }
 
+            _darts.Clear();
+            for (int i = 0; lotus && i < 620; i++)
+            {
+                Dart d = new Dart();
+                d.Out = i >= 340;
+                d.Gold = _rng.NextDouble() < 0.35;
+                d.Angle = d.Out ? _rng.NextDouble() * 2.0 * Math.PI : StreamAngle(i % 6, 6) + (_rng.NextDouble() - 0.5) * 0.16;
+                d.Birth = d.Out ? _launch + 0.70 * _rng.NextDouble() : 1.75 * _rng.NextDouble() - 0.15;
+                d.Life = (d.Out ? 0.50 : 0.75) + 0.35 * _rng.NextDouble();
+                d.Radius = 200.0 + 420.0 * _rng.NextDouble();
+                // The streams are tubes: dense in the middle, loose outside.
+                double a = _rng.NextDouble() * 2.0 * Math.PI, r = 150.0 * _rng.NextDouble();
+                d.Ox = Math.Cos(a) * r; d.Oy = Math.Sin(a) * r; d.Oz = (_rng.NextDouble() - 0.5) * 220.0;
+                d.Size = (d.Out ? 1.5 : 1.0) * (0.6 + 0.8 * _rng.NextDouble());
+                _darts.Add(d);
+            }
+
             _petals.Clear();
             for (int i = 0; lotus && i < 10; i++)
             {
@@ -963,7 +990,7 @@ namespace FlyingSwordTrail
                 double a = _rng.NextDouble() * Math.PI * 2.0, r = 200.0 + _rng.NextDouble() * 760.0;
                 p.X = Math.Cos(a) * r;
                 p.Y = Math.Sin(a) * r * 0.7;
-                p.Z = -350.0 + _rng.NextDouble() * 1000.0;
+                p.Z = -350.0 + _rng.NextDouble() * 650.0;
                 p.Vx = -45.0 + _rng.NextDouble() * 60.0;
                 p.Vy = 22.0 + _rng.NextDouble() * 50.0;
                 p.Size = 20.0 + _rng.NextDouble() * 18.0;
@@ -996,10 +1023,15 @@ namespace FlyingSwordTrail
             return ring;
         }
 
+        private static double StreamAngle(int stream, int streams)
+        {
+            return (stream + 0.35 + 0.42 * Math.Sin(stream * 2.7)) * 2.0 * Math.PI / streams;
+        }
+
         private static void JoinStream(SwordDef d, int stream, int streams, double birth, double launchDelay)
         {
             d.Streams = true;
-            d.StreamAngle = (stream + 0.35 + 0.42 * Math.Sin(stream * 2.7)) * 2.0 * Math.PI / streams;
+            d.StreamAngle = StreamAngle(stream, streams);
             d.StreamShift = ((d.Angle * 37.0) % 1.0 - 0.5) * 0.16;
             d.Birth = birth;
             d.LaunchDelay = launchDelay;
@@ -1051,8 +1083,8 @@ namespace FlyingSwordTrail
                 double near = Smooth((age - 2.45) / 1.9), side = Math.Sin(Math.PI * Clamp((age - 2.15) / 2.5, 0.0, 1.0));
                 side *= side;
                 tilt = (9.0 + 17.0 * (1.0 - Smooth((age - 2.6) / 1.8)) + 2.5 * Math.Sin(age * 0.9)) * Math.PI / 180.0;
-                yaw = (-20.0 * (1.0 - Smooth((age - 2.9) / 1.7)) - 24.0 * side + 3.0 * Math.Sin(age * 0.8)) * Math.PI / 180.0;
-                push = 0.50 + 0.66 * near + 0.05 * Smooth((age - 4.2) / 1.7) + 0.22 * EaseOut(sinceLaunch / 0.9);
+                yaw = (-20.0 * (1.0 - Smooth((age - 2.9) / 1.7)) - 24.0 * side + 5.0 * Math.Sin(age * 0.8)) * Math.PI / 180.0;
+                push = 0.50 + 0.66 * near + 0.10 * Smooth((age - 4.0) / 1.9) + 0.22 * EaseOut(sinceLaunch / 0.9);
                 shiftX = -300.0 * side;
             }
             _st = Math.Sin(tilt); _ct = Math.Cos(tilt); _sy = Math.Sin(yaw); _cyaw = Math.Cos(yaw);
@@ -1209,13 +1241,13 @@ namespace FlyingSwordTrail
                 if (_drawn[from].Def.Wheel) DrawNeedles(mesh, assets, age, alpha);
 
                 // Trails lie below the swords of their own layer. One batch per texture.
-                for (int k = 0; k < SwordTheme.AllKeys.Length; k++)
+                for (int k = 0; !heaven && k < SwordTheme.AllKeys.Length; k++)
                 {
                     bool open = false;
                     for (int i = from; i < to; i++)
                     {
                         if (_drawn[i].Def.Theme.Key != SwordTheme.AllKeys[k]) continue;
-                        if (!open) { mesh.BeginBatch(assets.Tinted("streak", heaven && _drawn[i].Def.Wheel ? GoldFor(Formation, Theme) : _drawn[i].Def.Theme.RunePrimary, White), alpha); open = true; }
+                        if (!open) { mesh.BeginBatch(assets.Tinted("streak", _drawn[i].Def.Theme.RunePrimary, White), alpha); open = true; }
                         AddTrail(mesh, _drawn[i], age);
                     }
                     if (open) mesh.EndBatch();
@@ -1235,10 +1267,80 @@ namespace FlyingSwordTrail
                     if (sheet != null) AddSword(mesh, s, age);
                 }
                 if (sheet != null) mesh.EndBatch();
+                // Streaming swords are wrapped in light until they reach their place. The wheel at rest needs none of this work.
+                if (heaven && (age < _lock + 0.40 || age > _launch))
+                {
+                    mesh.BeginBatch(assets.Tinted("streak", Pale(Theme.RunePrimary), Pale(Theme.RunePrimary)), alpha * 0.55);
+                    for (int i = from; i < to; i++) AddTrail(mesh, _drawn[i], age);
+                    mesh.EndBatch();
+                }
                 from = to;
             }
             if (!discsDone) DrawDiscs(mesh, assets, age, fade, windUp);
             if (!heartDone) DrawWheelHeart(mesh, assets, age, fade, energy, windUp);
+            if (heaven) DrawDarts(mesh, assets, age);
+        }
+
+        private void DrawDarts(StripMesh mesh, ArrayAssets assets, double age)
+        {
+            const int Rows = 5;
+            double[] px = new double[Rows], py = new double[Rows], pw = new double[Rows];
+            Color gold = GoldFor(Formation, Theme);
+            for (int c = 0; c < 2; c++)
+            {
+                mesh.BeginBatch(assets.Tinted("streak", c == 0 ? Theme.RunePrimary : gold, White), 1.0);
+                for (int i = 0; i < _darts.Count; i++)
+                {
+                    Dart d = _darts[i];
+                    double u = (age - d.Birth) / d.Life;
+                    if (d.Gold != (c == 1) || u <= 0.0 || u >= 1.0) continue;
+                    int n = 0;
+                    for (; n < Rows; n++)
+                    {
+                        double x, y, z;
+                        DartPoint(d, Math.Max(0.0, u - 0.045 * n), out x, out y, out z);
+                        if (z > NearLimit) break;
+                        pw[n] = Project(x, y, z, out px[n], out py[n]);
+                    }
+                    if (n < Rows) continue;
+                    double w = 5.0 * d.Size * Math.Min(1.0, 6.0 * Math.Min(u, 1.0 - u));
+                    AddStreak(mesh, px, py, pw, n, w * _sc);
+                }
+                mesh.EndBatch();
+            }
+        }
+
+        /// <summary>Position in view space, u runs from 0 to 1.</summary>
+        private void DartPoint(Dart d, double u, out double x, out double y, out double z)
+        {
+            if (d.Out)
+            {
+                double r = d.Radius + 350.0 * u + 1500.0 * u * u, a = d.Angle + 0.45 * u;
+                x = Math.Cos(a) * r; y = Math.Sin(a) * r; z = WheelZ + 700.0 * u * u;
+                Rotate(ref x, ref y, ref z);
+                return;
+            }
+            // The same way in as the swords, see GetPose. Each dart keeps its place inside the tube until the end.
+            double wx = Math.Cos(d.Angle) * 1650.0, wy = Math.Sin(d.Angle) * 1300.0, wz = 560.0, v = 1.0 - u;
+            Unrotate(ref wx, ref wy, ref wz);
+            double b0 = v * v * v, b1 = 3.0 * v * v * u, b2 = 3.0 * v * u * u + u * u * u;
+            x = b0 * wx + b1 * Math.Cos(d.Angle + 1.0) * 700.0 + v * d.Ox;
+            y = b0 * wy + b1 * Math.Sin(d.Angle + 1.0) * 700.0 + v * d.Oy;
+            z = b0 * wz + b1 * 40.0 + b2 * (WheelZ - 120.0) + v * d.Oz;
+            Rotate(ref x, ref y, ref z);
+        }
+
+        /// <summary>A light strip along n points in window DIPs, the head first.</summary>
+        private static void AddStreak(StripMesh mesh, double[] px, double[] py, double[] pw, int n, double width)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                int a = Math.Max(0, i - 1), b = Math.Min(n - 1, i + 1);
+                double dx = px[a] - px[b], dy = py[a] - py[b];
+                double l = Math.Max(1e-3, Math.Sqrt(dx * dx + dy * dy));
+                double u = 0.995 - 0.99 * i / (n - 1), w = width * pw[i];
+                mesh.AddRow(i == 0, px[i], py[i], -dy / l * w, dx / l * w, new Point(u, 0.02), new Point(u, 0.98));
+            }
         }
 
         /// <summary>The two discs of the Bagua and five-element arrays. They lie between the far swords and the others.</summary>
@@ -1317,12 +1419,21 @@ namespace FlyingSwordTrail
         {
             double radius = WheelRadius * (1.0 - WindUpPull * windUp * windUp), z = WheelZ;
             double elev = WheelElevation * Math.PI / 180.0, guard = GuardAt * WheelSwordLen;
+            // Rings of light run outwards while the swords gather. They cover the crossing paths.
+            BitmapSource goldArcs = assets.Tinted("dageng_arcs", GoldFor(Formation, Theme), White), arcs = assets.Tinted("dageng_arcs", Theme.RunePrimary, White);
+            for (int i = 0; i < 6; i++)
+            {
+                double t = (age - 0.55 - 0.32 * i) / 1.0;
+                if (t > 0.0 && t < 1.0) MeshPlane(mesh, i % 2 == 0 ? arcs : goldArcs, 120.0 + 700.0 * EaseOut(t), (i % 2 == 0 ? 1.6 : -1.3) * age + i, z + 20.0, fade * 0.9 * Math.Sin(Math.PI * t));
+            }
+            double gather = Smooth((age - 0.7) / 0.6) * (1.0 - Smooth((age - _lock + 0.35) / 0.5));
+            MeshPlane(mesh, assets.Tinted("core", Theme.RunePrimary, White), 520.0, 0.0, z, fade * 0.62 * gather);
+
             double shown = fade * Smooth((age - _lock + 0.55) / 0.55) * (1.0 - Smooth((age - _launch - 0.15) / 0.45));
             if (shown <= 0.01) return;
             double grow = 0.55 + 0.45 * EaseOut((age - _lock + 0.55) / 0.6), fill = ArrayAssets.DiscFill;
             Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
             double turn = age * 0.13 + 0.7 * windUp * windUp * windUp;
-            BitmapSource arcs = assets.Tinted("dageng_arcs", cPrim, White);
 
             // Inside the opening, slightly deeper than the grips.
             MeshPlane(mesh, assets.Tinted("mist", cGold, cGold), radius * 1.15 * grow, age * 0.9, z - 50.0, shown * 0.55);
@@ -1377,6 +1488,8 @@ namespace FlyingSwordTrail
             double shade = depth * (0.40 + 0.50 * Math.Pow(Math.Abs(facing), 0.7));
             // A glint runs along the blade.
             double glint = (age * 0.55 + s.Def.Angle * 0.95) % 1.6;
+            // On the wheel the glints line up, so a wave of light runs from the centre to the tips.
+            if (s.Def.Wheel) glint = Math.Max(0.0, age - _lock) * 0.95 % 1.35;
             // The small inset keeps filtering away from the neighbouring view.
             double u0 = (view + 0.004) / ArrayAssets.RollFrames, u1 = (view + 0.996) / ArrayAssets.RollFrames;
             if (mirror) { double swap = u0; u0 = u1; u1 = swap; }
@@ -1414,16 +1527,8 @@ namespace FlyingSwordTrail
             // Slow swords leave no trail. The width grows with the speed, so trails never pop in.
             double strength = Clamp((path / _sc - 60.0) / 260.0, 0.0, 1.0);
             if (n < 3 || strength <= 0.0) return;
-            double width = (7.0 + 15.0 * strength) * strength * s.Def.Len / 400.0 * _sc;
-            for (int i = 0; i < n; i++)
-            {
-                int a = Math.Max(0, i - 1), b = Math.Min(n - 1, i + 1);
-                double dx = px[a] - px[b], dy = py[a] - py[b];
-                double l = Math.Max(1e-3, Math.Sqrt(dx * dx + dy * dy));
-                double u = 0.995 - 0.99 * i / (n - 1);
-                double w = width * pw[i];
-                mesh.AddRow(i == 0, px[i], py[i], -dy / l * w, dx / l * w, new Point(u, 0.02), new Point(u, 0.98));
-            }
+            if (s.Def.Streams) { px[0] = s.TipX; py[0] = s.TipY; } // the light starts at the tip and covers the sword
+            AddStreak(mesh, px, py, pw, n, (s.Def.Streams ? 1.7 : 1.0) * (7.0 + 15.0 * strength) * strength * s.Def.Len / 400.0 * _sc);
         }
 
         // ------------------------------------------------------------------------- view
@@ -1497,10 +1602,10 @@ namespace FlyingSwordTrail
             Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
 
             // Dim the desktop so that light reads as light, also over white windows.
-            double veil = Clamp(age / 0.35, 0.0, 1.0) * Clamp(1.0 - (age - _launch - (heaven ? 0.85 : 0.55)) / 0.6, 0.0, 1.0);
+            double veil = Clamp(age / 0.35, 0.0, 1.0) * Clamp(1.0 - (age - _launch - (heaven ? 0.65 : 0.55)) / 0.55, 0.0, 1.0);
             BitmapSource clouds = Clouds(assets, Theme);
             bool warm = Theme.RunePrimary.R > Theme.RunePrimary.B;
-            Color deep = warm ? Color.FromRgb(8, 10, 17) : Color.FromRgb(19, 13, 10);
+            Color deep = warm ? Color.FromRgb(8, 10, 17) : Color.FromRgb(20, 17, 19);
             RadialGradientBrush dark = new RadialGradientBrush();
             dark.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(veil * 238), deep.R, deep.G, deep.B), 0.0));
             dark.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(veil * 232), deep.R, deep.G, deep.B), 0.55));
@@ -1748,6 +1853,7 @@ namespace FlyingSwordTrail
         private static double Clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
     }
 
+#if !MAC
     internal static class NativeMethods
     {
         public const int WH_MOUSE_LL = 14;
@@ -1824,6 +1930,7 @@ namespace FlyingSwordTrail
             return list;
         }
     }
+#endif
 
     /// <summary>
     /// DrawingVisual that skips redundant clears.
@@ -2061,6 +2168,7 @@ namespace FlyingSwordTrail
         public void Clear() { Back.Clear(); Swords.Clear(); ArrayFront.Clear(); Ribbon.Clear(); Front.Clear(); }
     }
 
+#if !MAC
     public class VisualHost : FrameworkElement
     {
         public readonly EffectLayers Layers = new EffectLayers();
@@ -2122,6 +2230,7 @@ namespace FlyingSwordTrail
 
         public void ClearNow() { _host.Layers.Clear(); }
     }
+#endif
 
     public class SwordTrailEngine
     {
@@ -2183,6 +2292,10 @@ namespace FlyingSwordTrail
             _widthScale = Clamp(cursorPx / 80.0, 0.85, 1.55);
         }
 
+#if MAC
+        public static string DetectCurrentStyleKey() { return Settings.Style; }
+        public static int ReadCursorBaseSize() { return Settings.Size; }
+#else
         public static string DetectCurrentStyleKey()
         {
             try
@@ -2228,6 +2341,7 @@ namespace FlyingSwordTrail
             catch { }
             return baseSize;
         }
+#endif
 
         public static double DetectRenderedCursorPx()
         {
@@ -2923,6 +3037,10 @@ namespace FlyingSwordTrail
         }
     }
 
+#if MAC
+    public static class FlyingSwordApp
+    {
+#else
     public class FlyingSwordApp : Application
     {
         private readonly string _baseDir;
@@ -3404,6 +3522,7 @@ namespace FlyingSwordTrail
             for (int i = 0; i < _overlays.Count; i++) { try { _overlays[i].Close(); } catch { } }
             base.OnExit(e);
         }
+#endif
 
         /// <summary>
         /// Renders a 1600x900 16:9 cinema-frame preview of the Mortal Cultivation Da Geng 72-Sword Array!
@@ -3496,6 +3615,7 @@ namespace FlyingSwordTrail
         }
     }
 
+#if !MAC
     public static class Program
     {
         private static Mutex _singleInstanceMutex;
@@ -3534,4 +3654,5 @@ namespace FlyingSwordTrail
             }
         }
     }
+#endif
 }

@@ -329,7 +329,7 @@ def make_wheel():
     m = fbm(sx + 1.5 * wx, sy + 1.1 * wy, rng, 8, 1.5)
     m = np.clip((m - 0.34) / 0.36, 0, 1)
     gap = np.exp(-(((x - 0.75) / 0.95) ** 2 + ((y - 0.30 + 0.25 * x) / 0.42) ** 2))
-    g = (0.24 + 0.60 * m ** 1.2) * (0.62 + 0.75 * gap) + 0.08 * gap
+    g = 0.09 + 0.95 * m ** 1.5 * (0.42 + 1.15 * gap) + 0.12 * gap
     g = 1.6 * g / (1 + g)     # soft shoulder, so the bright gap keeps its texture
     border = np.clip((1 - np.maximum(np.abs(x) / 1.78, np.abs(y))) / 0.30, 0, 1)
     save_gray("clouds.png", g * border * border * (3 - 2 * border))
