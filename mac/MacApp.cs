@@ -22,6 +22,7 @@ namespace FlyingSwordTrail
         public static string Style = "qingming";
         public static int Size = 64;
         public static bool SwordPointer = true;
+        public static bool RequireCtrl = false;
 
         private static string FilePath
         {
@@ -33,9 +34,10 @@ namespace FlyingSwordTrail
             try
             {
                 string[] v = File.ReadAllLines(FilePath);
-                if (SwordTheme.AllKeys.Contains(v[0])) Style = v[0];
-                Size = Math.Clamp(int.Parse(v[1]), 24, 256);
-                SwordPointer = v[2] == "1";
+                if (v.Length > 0 && SwordTheme.AllKeys.Contains(v[0])) Style = v[0];
+                if (v.Length > 1) Size = Math.Clamp(int.Parse(v[1]), 24, 256);
+                if (v.Length > 2) SwordPointer = v[2] == "1";
+                if (v.Length > 3) RequireCtrl = v[3] == "1";
             }
             catch { } // missing or damaged: keep the defaults
         }
@@ -43,7 +45,7 @@ namespace FlyingSwordTrail
         public static void Save()
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-            File.WriteAllLines(FilePath, new string[] { Style, Size.ToString(), SwordPointer ? "1" : "0" });
+            File.WriteAllLines(FilePath, new string[] { Style, Size.ToString(), SwordPointer ? "1" : "0", RequireCtrl ? "1" : "0" });
         }
     }
 
@@ -225,6 +227,7 @@ namespace FlyingSwordTrail
 
             Desktop.PreventAppNap(true);
             _engine = new SwordTrailEngine(Program.BaseDir);
+            _engine.CircleDetector.RequireCtrl = Settings.RequireCtrl;
             _leftPresses = Desktop.Presses(true);
             _rightPresses = Desktop.Presses(false);
             SetupWindows();
@@ -439,6 +442,13 @@ namespace FlyingSwordTrail
                 _engine.CircleDetector.Enabled = !_engine.CircleDetector.Enabled;
                 if (!_engine.CircleDetector.Enabled) _engine.CircleDetector.Reset();
             }, delegate { return _engine.CircleDetector.Enabled; });
+            Item(array, "仅按住 Ctrl 键画圈时触发 (防误触)", delegate
+            {
+                Settings.RequireCtrl = !Settings.RequireCtrl;
+                Settings.Save();
+                _engine.CircleDetector.RequireCtrl = Settings.RequireCtrl;
+                _engine.CircleDetector.Reset();
+            }, delegate { return _engine.CircleDetector.RequireCtrl; });
             Item(array, "立即在屏幕中央释放剑阵", TriggerCenter);
             array.Add(new NativeMenuItemSeparator());
             AddFormation(array, "八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)", ArrayFormation.BaguaTiangang);

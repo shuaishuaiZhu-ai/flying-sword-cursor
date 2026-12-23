@@ -189,23 +189,34 @@ namespace FlyingSwordTrail
         private double _lastY = double.NaN;
         private double _prevVx = double.NaN;
         private double _prevVy = double.NaN;
+        private double _lastPointTime = double.NaN;
         private double _cooldownUntil;
 
         public bool Enabled = true;
-        public double ChargeProgress; // 0..1 live visual charge feedback once >= 1.2 circles spun!
+        public bool RequireCtrl = false; // Optional extra guard: require holding Ctrl while circling
+        public double ChargeProgress; // 0..1 live visual charge feedback once >= 1.65 circles spun
         public double ChargeCenterX;
         public double ChargeCenterY;
         public double ChargeRadius;
         public double LastUpdateTime;
 
         private const double WindowSeconds = 3.0;
-        private const double TriggerRadians = 2.72 * 2.0 * Math.PI; // ~2.72-3.0 natural circles within 3.0s
+        private const double MaxPauseSeconds = 0.38; // Break gesture if pointer pauses > 380ms
+        private const double MinDurationSeconds = 0.45; // Reject sub-450ms optical sensor bursts
+        private const double MaxStepLength = 380.0; // Reject cursor warps / cross-screen jumps
+        private const double TriggerTurns = 2.90; // Require ~3 full deliberate turns within 3.0s
+        private const double ChargeStartTurns = 1.65;
+        private const double TriggerRadians = TriggerTurns * 2.0 * Math.PI;
+        private const double CooldownSeconds = 10.0; // Covers full 7.15s Da Geng array + cooldown
 
         public void Reset()
         {
             _pts.Clear();
             _lastX = double.NaN;
+            _lastY = double.NaN;
             _prevVx = double.NaN;
+            _prevVy = double.NaN;
+            _lastPointTime = double.NaN;
             ChargeProgress = 0.0;
         }
 
@@ -221,16 +232,29 @@ namespace FlyingSwordTrail
                 return false;
             }
 
+            // Continuous spin required: a pause > 380ms breaks any prior partial loop.
+            if (!double.IsNaN(_lastPointTime) && now - _lastPointTime > MaxPauseSeconds)
+            {
+                Reset();
+            }
+
             if (double.IsNaN(_lastX))
             {
-                _lastX = x; _lastY = y;
+                _lastX = x; _lastY = y; _lastPointTime = now;
                 return false;
             }
 
             double vx = x - _lastX;
             double vy = y - _lastY;
             double len = Math.Sqrt(vx * vx + vy * vy);
-            if (len < 9.0) return false; // ignore micro-jitter
+            if (len < 9.0) return false; // ignore micro-jitter without refreshing pause timer
+            if (len > MaxStepLength)
+            {
+                // Sudden jump / FPS cursor recenter -> reset gesture
+                Reset();
+                _lastX = x; _lastY = y; _lastPointTime = now;
+                return false;
+            }
 
             double dTheta = 0.0;
             if (!double.IsNaN(_prevVx))
@@ -238,9 +262,9 @@ namespace FlyingSwordTrail
                 double cross = _prevVx * vy - _prevVy * vx;
                 double dot = _prevVx * vx + _prevVy * vy;
                 dTheta = Math.Atan2(cross, dot);
-                // Guard against single-step sharp teleport reversals
-                if (dTheta > 1.75) dTheta = 1.75;
-                if (dTheta < -1.75) dTheta = -1.75;
+                // Guard against single-step sharp reversals inflating cumulative angle
+                if (dTheta > 1.55) dTheta = 1.55;
+                if (dTheta < -1.55) dTheta = -1.55;
             }
 
             GSample s = new GSample();
@@ -249,6 +273,7 @@ namespace FlyingSwordTrail
 
             _lastX = x; _lastY = y;
             _prevVx = vx; _prevVy = vy;
+            _lastPointTime = now;
 
             // Prune samples older than 3.0s
             double cutoff = now - WindowSeconds;
@@ -256,13 +281,13 @@ namespace FlyingSwordTrail
             while (rm < _pts.Count && _pts[rm].Time < cutoff) rm++;
             if (rm > 0) _pts.RemoveRange(0, rm);
 
-            if (_pts.Count < 14)
+            if (_pts.Count < 18)
             {
                 ChargeProgress = 0.0;
                 return false;
             }
 
-            // Scan backward inside the 3.0s window to find maximum consistent circular winding!
+            // Scan backward inside the 3.0s window to find consistent, compact circular winding.
             double net = 0.0;
             double absSum = 0.0;
             double pathLen = 0.0;
@@ -287,7 +312,7 @@ namespace FlyingSwordTrail
                 sumX += p.X; sumY += p.Y;
                 cnt++;
 
-                if (cnt >= 10 && absSum > 0.1)
+                if (cnt >= 14 && absSum > 0.1)
                 {
                     double consistency = Math.Abs(net) / absSum;
                     double bw = maxX - minX;
@@ -296,10 +321,10 @@ namespace FlyingSwordTrail
                     double maxSide = Math.Max(1.0, Math.Max(bw, bh));
                     double aspect = minSide / maxSide;
 
-                    if (consistency >= 0.65 && minSide >= 52.0 && aspect >= 0.34)
+                    if (consistency >= 0.82 && minSide >= 90.0 && maxSide <= 950.0 && aspect >= 0.52)
                     {
                         double circles = Math.Abs(net) / (2.0 * Math.PI);
-                        double ch = (circles - 1.15) / (2.72 - 1.15);
+                        double ch = (circles - ChargeStartTurns) / (TriggerTurns - ChargeStartTurns);
                         if (ch > bestCharge)
                         {
                             bestCharge = ch;
@@ -308,13 +333,41 @@ namespace FlyingSwordTrail
                             bestR = Math.Max(60.0, Math.Min(210.0, (bw + bh) * 0.28));
                         }
 
-                        if (Math.Abs(net) >= TriggerRadians && pathLen >= 560.0)
+                        if (Math.Abs(net) >= TriggerRadians)
                         {
-                            triggerX = sumX / cnt;
-                            triggerY = sumY / cnt;
-                            _cooldownUntil = now + 4.8;
-                            Reset();
-                            return true;
+                            double duration = now - p.Time;
+                            if (duration < MinDurationSeconds || duration > WindowSeconds) continue;
+
+                            // Radial compactness check: points must orbit a stable center (rejects spirals/UI wandering).
+                            double cx = sumX / cnt;
+                            double cy = sumY / cnt;
+                            double sumR = 0.0;
+                            for (int j = i; j < _pts.Count; j++)
+                            {
+                                double dx = _pts[j].X - cx, dy = _pts[j].Y - cy;
+                                sumR += Math.Sqrt(dx * dx + dy * dy);
+                            }
+                            double meanR = sumR / cnt;
+                            if (meanR < 44.0) continue;
+
+                            double varR = 0.0;
+                            for (int j = i; j < _pts.Count; j++)
+                            {
+                                double dx = _pts[j].X - cx, dy = _pts[j].Y - cy;
+                                double dr = Math.Sqrt(dx * dx + dy * dy) - meanR;
+                                varR += dr * dr;
+                            }
+                            double relStdR = Math.Sqrt(varR / cnt) / meanR;
+                            double minArcLen = Math.Max(820.0, 2.35 * 2.0 * Math.PI * meanR);
+
+                            if (relStdR <= 0.38 && pathLen >= minArcLen)
+                            {
+                                triggerX = cx;
+                                triggerY = cy;
+                                _cooldownUntil = now + CooldownSeconds;
+                                Reset();
+                                return true;
+                            }
                         }
                     }
                 }
@@ -329,9 +382,9 @@ namespace FlyingSwordTrail
 
         public void DecayIfStale(double now)
         {
-            if (now - LastUpdateTime > 0.45)
+            if (now - LastUpdateTime > 0.38)
             {
-                ChargeProgress *= 0.84;
+                ChargeProgress *= 0.80;
                 if (ChargeProgress < 0.02) ChargeProgress = 0.0;
             }
         }
@@ -1877,6 +1930,7 @@ namespace FlyingSwordTrail
         public const uint SWP_SHOWWINDOW = 0x0040;
         public const int VK_LBUTTON = 0x01;
         public const int VK_RBUTTON = 0x02;
+        public const int VK_CONTROL = 0x11;
 
         public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
         public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
@@ -2391,10 +2445,17 @@ namespace FlyingSwordTrail
 
             lock (_sync)
             {
-                // Always feed the 3-circles-in-3s gesture detector (even in DragOnly mode, as long as circle trigger is enabled!)
+                // Feed the 3-circles-in-3s gesture detector only during freehand (no mouse buttons held) motion,
+                // and honor the optional RequireCtrl modifier guard to prevent accidental triggers while working/drawing/gaming.
                 if (CircleDetector.Enabled && !ArrayEffect.IsActive)
                 {
-                    triggerArray = CircleDetector.AddPoint(x, y, now, out trigX, out trigY);
+                    bool blocked = _leftDown || _rightDown;
+                    if (!blocked && CircleDetector.RequireCtrl)
+                    {
+                        blocked = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) == 0;
+                    }
+                    if (blocked) CircleDetector.Reset();
+                    else triggerArray = CircleDetector.AddPoint(x, y, now, out trigX, out trigY);
                 }
             }
 
@@ -2511,6 +2572,8 @@ namespace FlyingSwordTrail
             {
                 if (isLeft) _leftDown = isDown;
                 else _rightDown = isDown;
+                // Clicking or starting a drag immediately clears any partial circling to prevent UI click-loop mis-triggers.
+                if (isDown) CircleDetector.Reset();
                 if (!Enabled) return;
 
                 if (isDown && ClickRippleEnabled)
@@ -3065,6 +3128,7 @@ namespace FlyingSwordTrail
         private Forms.ToolStripMenuItem _miLenShort, _miLenMed, _miLenLong;
         private Forms.ToolStripMenuItem _miSize48, _miSize64, _miSize96, _miSize128;
         private Forms.ToolStripMenuItem _miCircleEnable;
+        private Forms.ToolStripMenuItem _miCircleRequireCtrl;
         private Forms.ToolStripMenuItem _miArrBagua, _miArrFive, _miArrCrown;
         private readonly Dictionary<string, Forms.ToolStripMenuItem> _styleItems = new Dictionary<string, Forms.ToolStripMenuItem>();
         private Forms.ToolStripMenuItem _miStartup;
@@ -3291,6 +3355,15 @@ namespace FlyingSwordTrail
             };
             miArray.DropDownItems.Add(_miCircleEnable);
 
+            _miCircleRequireCtrl = new Forms.ToolStripMenuItem("仅按住 Ctrl 键画圈时触发 (防误触)");
+            _miCircleRequireCtrl.Click += delegate
+            {
+                _engine.CircleDetector.RequireCtrl = !_engine.CircleDetector.RequireCtrl;
+                _engine.CircleDetector.Reset();
+                UpdateMenuChecks();
+            };
+            miArray.DropDownItems.Add(_miCircleRequireCtrl);
+
             Forms.ToolStripMenuItem miTriggerNow = new Forms.ToolStripMenuItem("立即在屏幕中央释放剑阵");
             miTriggerNow.Click += delegate { TriggerSwordArrayCenter(); };
             miArray.DropDownItems.Add(miTriggerNow);
@@ -3466,6 +3539,7 @@ namespace FlyingSwordTrail
             _miSize128.Checked = (curSize > 112);
 
             _miCircleEnable.Checked = _engine.CircleDetector.Enabled;
+            _miCircleRequireCtrl.Checked = _engine.CircleDetector.RequireCtrl;
             _miArrBagua.Checked = (_engine.SelectedFormation == ArrayFormation.BaguaTiangang);
             _miArrFive.Checked = (_engine.SelectedFormation == ArrayFormation.FiveElements);
             _miArrCrown.Checked = (_engine.SelectedFormation == ArrayFormation.HeavenCrown);
@@ -3582,34 +3656,106 @@ namespace FlyingSwordTrail
             }
             if (falseTrig) { Console.WriteLine("FAIL: Zig-zag falsely triggered!"); return 1; }
 
-            // 2. Ensure 3 fast circles within 1.8s DO trigger cleanly
+            // 2. Ensure flat 3:1 mouse shake ellipse does NOT trigger
+            det.Reset();
+            t = 2.0;
+            for (int i = 0; i <= 100; i++)
+            {
+                t += 0.02;
+                double ang = (i / 30.0) * 2.0 * Math.PI;
+                double x = 960.0 + Math.Cos(ang) * 140.0;
+                double y = 540.0 + Math.Sin(ang) * 42.0; // aspect 0.30 < 0.52
+                if (det.AddPoint(x, y, t, out tx, out ty)) { Console.WriteLine("FAIL: Flat shake ellipse falsely triggered!"); return 4; }
+            }
+
+            // 3. Ensure tiny micro-circles (diameter 60px) do NOT trigger
+            det.Reset();
+            t = 5.0;
+            for (int i = 0; i <= 100; i++)
+            {
+                t += 0.02;
+                double ang = (i / 25.0) * 2.0 * Math.PI;
+                double x = 960.0 + Math.Cos(ang) * 30.0;
+                double y = 540.0 + Math.Sin(ang) * 30.0;
+                if (det.AddPoint(x, y, t, out tx, out ty)) { Console.WriteLine("FAIL: Tiny micro-circle falsely triggered!"); return 5; }
+            }
+
+            // 4. Ensure drifting spiral / UI wandering loop does NOT trigger
+            det.Reset();
+            t = 8.0;
+            for (int i = 0; i <= 100; i++)
+            {
+                t += 0.02;
+                double ang = (i / 30.0) * 2.0 * Math.PI;
+                double r = 40.0 + i * 2.8;
+                double x = 500.0 + i * 5.0 + Math.Cos(ang) * r;
+                double y = 400.0 + Math.Sin(ang) * r;
+                if (det.AddPoint(x, y, t, out tx, out ty)) { Console.WriteLine("FAIL: Drifting spiral falsely triggered!"); return 6; }
+            }
+
+            // 5. Ensure paused / fragmented circles (0.55s pause mid-way) do NOT trigger
+            det.Reset();
+            t = 12.0;
+            for (int i = 0; i <= 95; i++)
+            {
+                t += (i == 45) ? 0.55 : 0.02;
+                double ang = (i / 30.0) * 2.0 * Math.PI;
+                double x = 960.0 + Math.Cos(ang) * 110.0;
+                double y = 540.0 + Math.Sin(ang) * 105.0;
+                if (det.AddPoint(x, y, t, out tx, out ty)) { Console.WriteLine("FAIL: Paused fragmented circles falsely triggered!"); return 7; }
+            }
+
+            // 6. Ensure ultra-fast sensor burst (3 circles in 0.25s) does NOT trigger
+            det.Reset();
+            t = 15.0;
+            for (int i = 0; i <= 95; i++)
+            {
+                t += 0.0025;
+                double ang = (i / 30.0) * 2.0 * Math.PI;
+                double x = 960.0 + Math.Cos(ang) * 110.0;
+                double y = 540.0 + Math.Sin(ang) * 105.0;
+                if (det.AddPoint(x, y, t, out tx, out ty)) { Console.WriteLine("FAIL: Ultra-fast sensor burst falsely triggered!"); return 9; }
+            }
+
+            // 7. Ensure 3 deliberate circles within 1.8s DO trigger cleanly
             det.Reset();
             bool triggered = false;
             double trigAt = 0.0;
-            t = 5.0;
-            for (int i = 0; i <= 90; i++)
+            t = 18.0;
+            for (int i = 0; i <= 95; i++)
             {
-                t += 0.02; // 1.8 seconds total for 3 full circles
+                t += 0.02;
                 double ang = (i / 30.0) * 2.0 * Math.PI;
                 double x = 960.0 + Math.Cos(ang) * 110.0;
                 double y = 540.0 + Math.Sin(ang) * 105.0;
                 if (det.AddPoint(x, y, t, out tx, out ty))
                 {
                     triggered = true;
-                    trigAt = t - 5.0;
+                    trigAt = t - 18.0;
                     Console.WriteLine(string.Format("PASS: 3-circle gesture triggered at t={0:F2}s center=({1:F0},{2:F0})", trigAt, tx, ty));
                     break;
                 }
             }
             if (!triggered) { Console.WriteLine("FAIL: 3 circles did not trigger!"); return 2; }
 
-            // 3. Ensure 3 slow circles taking 4.5s (> 3.0s) do NOT trigger!
+            // 8. Ensure cooldown blocks immediate re-trigger within 10s
+            t += 0.5;
+            for (int i = 0; i <= 95; i++)
+            {
+                t += 0.02;
+                double ang = (i / 30.0) * 2.0 * Math.PI;
+                double x = 960.0 + Math.Cos(ang) * 110.0;
+                double y = 540.0 + Math.Sin(ang) * 105.0;
+                if (det.AddPoint(x, y, t, out tx, out ty)) { Console.WriteLine("FAIL: Triggered during cooldown!"); return 8; }
+            }
+
+            // 9. Ensure 3 slow circles taking 4.5s (> 3.0s) do NOT trigger!
             det.Reset();
             bool slowTrig = false;
-            t = 15.0;
-            for (int i = 0; i <= 90; i++)
+            t = 35.0;
+            for (int i = 0; i <= 95; i++)
             {
-                t += 0.05; // 4.5 seconds total -> should NOT trigger within 3.0s window!
+                t += 0.05; // 4.75 seconds total -> should NOT trigger within 3.0s window!
                 double ang = -(i / 30.0) * 2.0 * Math.PI;
                 double x = 960.0 + Math.Cos(ang) * 110.0;
                 double y = 540.0 + Math.Sin(ang) * 110.0;
