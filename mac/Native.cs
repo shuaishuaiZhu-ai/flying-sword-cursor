@@ -41,12 +41,26 @@ namespace FlyingSwordTrail
             return ok;
         }
 
+        private static int _escapePending;
+        public static bool EscapePending { get { return System.Threading.Volatile.Read(ref _escapePending) != 0; } }
+
+        // A short press can start and end while the UI thread is drawing a large formation.
+        public static void SampleEscape(bool active)
+        {
+            if (!active || Mac.CGEventSourceKeyState(Mac.CombinedSession, Mac.EscapeKey))
+                System.Threading.Interlocked.Exchange(ref _escapePending, active ? 1 : 0);
+        }
+
         public static short GetAsyncKeyState(int vk)
         {
             if (vk == VK_CONTROL)
                 return (Mac.CGEventSourceFlagsState(Mac.CombinedSession) & 0x00040000UL) != 0 ? unchecked((short)0x8000) : (short)0;
             if (vk == VK_ESCAPE)
-                return Mac.CGEventSourceKeyState(Mac.CombinedSession, Mac.EscapeKey) ? unchecked((short)0x8000) : (short)0;
+            {
+                bool pressed = System.Threading.Interlocked.Exchange(ref _escapePending, 0) != 0 ||
+                    Mac.CGEventSourceKeyState(Mac.CombinedSession, Mac.EscapeKey);
+                return pressed ? unchecked((short)0x8000) : (short)0;
+            }
             return Mac.CGEventSourceButtonState(Mac.CombinedSession, vk == VK_RBUTTON ? 1u : 0u) ? unchecked((short)0x8000) : (short)0;
         }
     }

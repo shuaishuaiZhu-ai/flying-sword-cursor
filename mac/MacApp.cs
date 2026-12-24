@@ -239,6 +239,7 @@ namespace FlyingSwordTrail
             _poll = new System.Threading.Timer(delegate
             {
                 if (_shuttingDown) return;
+                NativeMethods.SampleEscape(System.Threading.Volatile.Read(ref _engine.ArrayEffect.IsActive));
                 if (System.Threading.Interlocked.CompareExchange(ref _pollQueued, 1, 0) != 0) return;
                 Dispatcher.UIThread.Post(delegate
                 {
@@ -294,7 +295,7 @@ namespace FlyingSwordTrail
 
                 if (_renderLoopActive)
                 {
-                    if (_rafStalled || now - _lastFrameTime >= 0.045)
+                    if (NativeMethods.EscapePending || _rafStalled || now - _lastFrameTime >= 0.045)
                     {
                         _rafStalled = true;
                         StepAndRender(now, !_rafPending);
