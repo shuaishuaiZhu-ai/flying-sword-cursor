@@ -3716,9 +3716,9 @@ namespace FlyingSwordTrail
         {
             try
             {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                // A new Windows account may not have the Run key yet.
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
                 {
-                    if (key == null) return;
                     if (IsStartupEnabled()) { key.DeleteValue("FlyingSwordTrail", false); _miStartup.Checked = false; }
                     else { key.SetValue("FlyingSwordTrail", StartupCommand); _miStartup.Checked = true; }
                 }
