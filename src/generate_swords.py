@@ -14,13 +14,12 @@ PREVIEW_DIR = os.path.join(BASE_DIR, "preview")
 os.makedirs(CURSORS_ROOT, exist_ok=True)
 os.makedirs(PREVIEW_DIR, exist_ok=True)
 
-# Verified Windows 11 2x ultra-HD cursor resolutions:
-# - .ani uses single 160x160 native frame per animation step -> 1:1 pixel-sharp at CursorBaseSize=128 (125% DPI = 160px)
-#   and scales cleanly from 48px to 200px via Windows DWM!
-# - .cur embeds [192, 160, 128, 96, 80, 64]
-ANI_SIZES = [160]
-CUR_SIZES = [192, 160, 128, 96, 80, 64]
-MASTER_SIZE = 768  # 4.8x supersampling over 160px
+# Windows picks the size that fits CursorBaseSize x display scale and scales it.
+# - 160 is pixel-sharp for CursorBaseSize=128 at 125%.
+# - 256 covers 150% to 200%. It must come first: the macOS build takes the hotspot from the first entry.
+ANI_SIZES = [256, 160]
+CUR_SIZES = [256, 192, 160, 128, 96, 80, 64]
+MASTER_SIZE = 768  # 3x supersampling over 256px
 CURSOR_WIDTH = 1.95       # cursors are small, so the sword is stockier than in the array
 CURSOR_HALF_WIDTH = 0.125
 
@@ -765,7 +764,7 @@ def build_gallery_preview():
 
 
 def main():
-    print("Forging 5 Legendary Xianxia Flying Sword Suites (160px native .ani + 192px .cur)...")
+    print("Forging 5 Legendary Xianxia Flying Sword Suites (.ani and .cur up to 256px)...")
     with ProcessPoolExecutor(max_workers=min(5, os.cpu_count() or 4)) as ex:
         for style_key in ex.map(generate_one_style, STYLE_ORDER):
             print(f"  [DONE] {style_key} ({SWORD_STYLES[style_key]['name']})")

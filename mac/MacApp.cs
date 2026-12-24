@@ -150,7 +150,11 @@ namespace FlyingSwordTrail
                     }
                     if (id == "icon" && len > 14 && i + 8 + len <= d.Length)
                     {
-                        using (SKBitmap bmp = SKBitmap.Decode(d.AsSpan(i + 8, len)))
+                        // Every frame holds a 256 px and a 160 px image. Up to 80 points the 160 px one is the sharper choice.
+                        SKImageInfo info = SKBitmap.DecodeBounds(d.AsSpan(i + 8, len));
+                        info.AlphaType = SKAlphaType.Premul;
+                        if (size <= 80) info = info.WithSize(160, 160);
+                        using (SKBitmap bmp = SKBitmap.Decode(d.AsSpan(i + 8, len), info))
                         {
                             if (bmp != null && bmp.Width > 0 && bmp.Height > 0)
                             {
@@ -160,8 +164,10 @@ namespace FlyingSwordTrail
                                     SKRect box = new SKRect(0, 0, (float)size, (float)size);
                                     rec.BeginRecording(box).DrawImage(img, box, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
                                     _frames.Add(rec.EndRecording());
-                                    _hotX = BitConverter.ToUInt16(d, i + 8 + 10) * size / bmp.Width;
-                                    _hotY = BitConverter.ToUInt16(d, i + 8 + 12) * size / bmp.Height;
+                                    // The hotspot belongs to the first image. A stored width of 0 means 256.
+                                    double first = d[i + 8 + 6] == 0 ? 256 : d[i + 8 + 6];
+                                    _hotX = BitConverter.ToUInt16(d, i + 8 + 10) * size / first;
+                                    _hotY = BitConverter.ToUInt16(d, i + 8 + 12) * size / first;
                                 }
                             }
                         }

@@ -2414,9 +2414,11 @@ namespace FlyingSwordTrail
             return baseSize;
         }
 
-        public static double DetectRenderedCursorPx()
+        public static double DetectRenderedCursorPx() { return ReadCursorBaseSize() * PointerScale(); }
+
+        /// <summary>Display scale of the primary monitor, 1.25 = 125%. Windows enlarges the pointer by it.</summary>
+        public static double PointerScale()
         {
-            double baseSize = ReadCursorBaseSize();
             double dpiScale = 1.0;
             try
             {
@@ -2427,7 +2429,7 @@ namespace FlyingSwordTrail
                 }
             }
             catch { }
-            return baseSize * dpiScale;
+            return dpiScale;
         }
 #endif
 
@@ -3390,10 +3392,12 @@ namespace FlyingSwordTrail
 
             // 2. Sword Size presets (up to 2x 160px native!)
             Forms.ToolStripMenuItem miSize = new Forms.ToolStripMenuItem("飞剑大小");
-            _miSize48 = new Forms.ToolStripMenuItem("精巧 (48 · 约60px)");
-            _miSize64 = new Forms.ToolStripMenuItem("经典 (64 · 约80px)");
-            _miSize96 = new Forms.ToolStripMenuItem("威武 (96 · 约120px)");
-            _miSize128 = new Forms.ToolStripMenuItem("至尊2倍 (128 · 约160px 推荐)");
+            _miSize48 = new Forms.ToolStripMenuItem();
+            _miSize64 = new Forms.ToolStripMenuItem();
+            _miSize96 = new Forms.ToolStripMenuItem();
+            _miSize128 = new Forms.ToolStripMenuItem();
+            UpdateSizeTexts();
+            miSize.DropDownOpening += delegate { UpdateSizeTexts(); }; // the display scale can change while running
             _miSize48.Click += delegate { ApplySwordSize(48); };
             _miSize64.Click += delegate { ApplySwordSize(64); };
             _miSize96.Click += delegate { ApplySwordSize(96); };
@@ -3490,6 +3494,7 @@ namespace FlyingSwordTrail
             menu.Items.Add(miRestoreCursor);
 
             _miStartup = new Forms.ToolStripMenuItem("开机自动启动飞剑特效");
+            RepairStartupPath();
             _miStartup.Checked = IsStartupEnabled();
             _miStartup.Click += delegate { ToggleStartup(); };
             menu.Items.Add(_miStartup);
@@ -3505,6 +3510,15 @@ namespace FlyingSwordTrail
             };
 
             UpdateMenuChecks();
+        }
+
+        private void UpdateSizeTexts()
+        {
+            double scale = SwordTrailEngine.PointerScale();
+            _miSize48.Text = string.Format("精巧 (48 · 约{0:0}px)", 48 * scale);
+            _miSize64.Text = string.Format("经典 (64 · 约{0:0}px)", 64 * scale);
+            _miSize96.Text = string.Format("威武 (96 · 约{0:0}px)", 96 * scale);
+            _miSize128.Text = string.Format("至尊2倍 (128 · 约{0:0}px 推荐)", 128 * scale);
         }
 
         private void TriggerSwordArrayCenter()
@@ -3643,6 +3657,22 @@ namespace FlyingSwordTrail
             catch { return false; }
         }
 
+        private static string StartupCommand { get { return "\"" + Process.GetCurrentProcess().MainModule.FileName + "\" --startup"; } }
+
+        /// <summary>The start entry holds a full path. Correct it after the user has moved the program.</summary>
+        private void RepairStartupPath()
+        {
+            if (!IsStartupEnabled()) return;
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                {
+                    if (key.GetValue("FlyingSwordTrail") as string != StartupCommand) key.SetValue("FlyingSwordTrail", StartupCommand);
+                }
+            }
+            catch { }
+        }
+
         private void ToggleStartup()
         {
             try
@@ -3651,7 +3681,7 @@ namespace FlyingSwordTrail
                 {
                     if (key == null) return;
                     if (IsStartupEnabled()) { key.DeleteValue("FlyingSwordTrail", false); _miStartup.Checked = false; }
-                    else { key.SetValue("FlyingSwordTrail", "\"" + Process.GetCurrentProcess().MainModule.FileName + "\" --startup"); _miStartup.Checked = true; }
+                    else { key.SetValue("FlyingSwordTrail", StartupCommand); _miStartup.Checked = true; }
                 }
             }
             catch { }
