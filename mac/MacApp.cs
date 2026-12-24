@@ -103,6 +103,7 @@ namespace FlyingSwordTrail
     {
         private readonly MonitorInfoData _monitor;
         private readonly EffectLayers _layers = new EffectLayers();
+        private bool _hidden;
 
         public Overlay(MonitorInfoData m) : base(m.Width, m.Height)
         {
@@ -116,6 +117,18 @@ namespace FlyingSwordTrail
             if (!engine.IntersectsMonitor(_monitor)) { ClearNow(); return; }
             engine.RenderTo(_layers, _monitor.Left, _monitor.Top, 1.0, 1.0, _monitor.Width, _monitor.Height, now, _monitor.PixelScale);
             SetPicture(_layers.Snapshot());
+            if (_hidden)
+            {
+                Desktop.SetOverlayVisible(this, true);
+                _hidden = false;
+            }
+        }
+
+        public void HideLastFrame()
+        {
+            // The compositor may still have full-screen frames queued when Esc is pressed.
+            Desktop.SetOverlayVisible(this, false);
+            _hidden = true;
         }
 
         public void ClearNow() { _layers.Clear(); SetPicture(null); }
@@ -295,7 +308,9 @@ namespace FlyingSwordTrail
 
                 if (_renderLoopActive)
                 {
-                    if (NativeMethods.EscapePending || _rafStalled || now - _lastFrameTime >= 0.045)
+                    // Faster key polling must not drive extra full-screen frames.
+                    double fallback = !_rafStalled ? 0.045 : (_engine.ArrayEffect.IsActive ? 0.015 : 0);
+                    if (NativeMethods.EscapePending || now - _lastFrameTime >= fallback)
                     {
                         _rafStalled = true;
                         StepAndRender(now, !_rafPending);
@@ -312,6 +327,7 @@ namespace FlyingSwordTrail
             }
 
             int targetMs = (IsResting(now) && !_renderLoopActive && !_engine.HasActiveContent) ? 50 : 15;
+            if (_engine.ArrayEffect.IsActive) targetMs = 5;
             if (_poll != null && _pollIntervalMs != targetMs)
             {
                 _pollIntervalMs = targetMs;
@@ -376,7 +392,10 @@ namespace FlyingSwordTrail
             try
             {
                 ReadMouse(now);
+                bool playing = _engine.ArrayEffect.IsActive;
                 _engine.StepPhysics(now);
+                if (playing && !_engine.ArrayEffect.IsActive && !_engine.HasActiveContent)
+                    foreach (Overlay o in _overlays) o.HideLastFrame();
                 foreach (Overlay o in _overlays) o.RenderFrame(_engine, now);
                 if (_engine.HasActiveContent || now - _lastActivity < 0.30)
                 {

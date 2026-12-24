@@ -108,6 +108,12 @@ namespace FlyingSwordTrail
             Mac.SetFrame(win, new Mac.CGRect { X = x, Y = Flip(y + height), Width = width, Height = height });
         }
 
+        public static void SetOverlayVisible(Window window, bool visible)
+        {
+            IntPtr win = Handle(window);
+            if (win != IntPtr.Zero) Mac.SetAlpha(win, visible ? 1.0 : 0.0);
+        }
+
         /// <summary>Moves the top left corner.</summary>
         public static void Move(Window w, double x, double y)
         {
@@ -284,6 +290,7 @@ namespace FlyingSwordTrail
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern CGPoint SendRetPoint(IntPtr obj, IntPtr sel);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendBool(IntPtr obj, IntPtr sel, [MarshalAs(UnmanagedType.I1)] bool v);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendLong(IntPtr obj, IntPtr sel, long v);
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendDouble(IntPtr obj, IntPtr sel, double v);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendPoint(IntPtr obj, IntPtr sel, CGPoint p);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendRect(IntPtr obj, IntPtr sel, CGRect r, [MarshalAs(UnmanagedType.I1)] bool display);
 
@@ -308,6 +315,7 @@ namespace FlyingSwordTrail
         public static void Release(IntPtr obj) { SendVoid(obj, sel_registerName("release")); }
         public static void Send(IntPtr obj, string sel, bool v) { SendBool(obj, sel_registerName(sel), v); }
         public static void Send(IntPtr obj, string sel, long v) { SendLong(obj, sel_registerName(sel), v); }
+        public static void SetAlpha(IntPtr win, double value) { SendDouble(win, sel_registerName("setAlphaValue:"), value); }
         public static void SetTopLeft(IntPtr win, CGPoint p) { SendPoint(win, sel_registerName("setFrameTopLeftPoint:"), p); }
         public static void SetFrame(IntPtr win, CGRect r) { SendRect(win, sel_registerName("setFrame:display:"), r, true); }
     }
