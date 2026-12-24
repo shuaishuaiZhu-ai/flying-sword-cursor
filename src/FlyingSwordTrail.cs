@@ -1934,6 +1934,7 @@ namespace FlyingSwordTrail
         public const int VK_LBUTTON = 0x01;
         public const int VK_RBUTTON = 0x02;
         public const int VK_CONTROL = 0x11;
+        public const int VK_ESCAPE = 0x1B;
 
         public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
         public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
@@ -2659,6 +2660,12 @@ namespace FlyingSwordTrail
 
                 CircleDetector.DecayIfStale(now);
                 ArrayEffect.Update(now);
+                // The overlay never takes focus. Check Esc only while a formation is playing.
+                if (ArrayEffect.IsActive && (NativeMethods.GetAsyncKeyState(NativeMethods.VK_ESCAPE) & 0x8000) != 0)
+                {
+                    ArrayEffect.IsActive = false;
+                    CircleDetector.Reset();
+                }
 
                 int removeCount = 0;
                 for (int i = 0; i < _samples.Count; i++)
@@ -3254,9 +3261,23 @@ namespace FlyingSwordTrail
 
         private void SetupOverlays()
         {
+            // Replacing a transparent window blanks the trail until WPF presents its first frame.
+            // A pointer scale change can leave the overlay bounds and WPF DPI unchanged.
+            List<MonitorInfoData> monitors = NativeMethods.GetMonitors();
+            bool sameLayout = monitors.Count == _overlays.Count;
+            for (int i = 0; sameLayout && i < monitors.Count; i++)
+            {
+                MonitorInfoData current = _overlays[i].Monitor, next = monitors[i];
+                sameLayout = current.Left == next.Left && current.Top == next.Top &&
+                    current.Right == next.Right && current.Bottom == next.Bottom &&
+                    current.DpiX == next.DpiX && current.DpiY == next.DpiY;
+                current.PointerDpi = next.PointerDpi;
+                current.IsPrimary = next.IsPrimary;
+            }
+            if (sameLayout) return;
+
             for (int i = 0; i < _overlays.Count; i++) { try { _overlays[i].Close(); } catch { } }
             _overlays.Clear();
-            List<MonitorInfoData> monitors = NativeMethods.GetMonitors();
             for (int i = 0; i < monitors.Count; i++)
             {
                 TrailOverlayWindow win = new TrailOverlayWindow(monitors[i]);
@@ -3432,7 +3453,7 @@ namespace FlyingSwordTrail
             };
             miArray.DropDownItems.Add(_miCircleRequireCtrl);
 
-            Forms.ToolStripMenuItem miTriggerNow = new Forms.ToolStripMenuItem("立即在屏幕中央释放剑阵");
+            Forms.ToolStripMenuItem miTriggerNow = new Forms.ToolStripMenuItem("立即在屏幕中央释放剑阵（Esc 收阵）");
             miTriggerNow.Click += delegate { TriggerSwordArrayCenter(); };
             miArray.DropDownItems.Add(miTriggerNow);
             miArray.DropDownItems.Add(new Forms.ToolStripSeparator());

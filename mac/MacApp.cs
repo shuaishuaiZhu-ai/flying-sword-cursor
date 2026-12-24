@@ -449,7 +449,7 @@ namespace FlyingSwordTrail
                 _engine.CircleDetector.RequireCtrl = Settings.RequireCtrl;
                 _engine.CircleDetector.Reset();
             }, delegate { return _engine.CircleDetector.RequireCtrl; });
-            Item(array, "立即在屏幕中央释放剑阵", TriggerCenter);
+            Item(array, "立即在屏幕中央释放剑阵（Esc 收阵）", TriggerCenter);
             array.Add(new NativeMenuItemSeparator());
             AddFormation(array, "八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)", ArrayFormation.BaguaTiangang);
             AddFormation(array, "五行圣剑大阵 (50剑 · 五芒阵盘五剑齐聚)", ArrayFormation.FiveElements);

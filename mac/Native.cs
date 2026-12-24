@@ -12,7 +12,7 @@ namespace FlyingSwordTrail
     /// </summary>
     internal static class NativeMethods
     {
-        public const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, VK_CONTROL = 0x11;
+        public const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, VK_CONTROL = 0x11, VK_ESCAPE = 0x1B;
         public struct POINT { public int X, Y; }
 
         public static List<MonitorInfoData> GetMonitors()
@@ -45,6 +45,8 @@ namespace FlyingSwordTrail
         {
             if (vk == VK_CONTROL)
                 return (Mac.CGEventSourceFlagsState(Mac.CombinedSession) & 0x00040000UL) != 0 ? unchecked((short)0x8000) : (short)0;
+            if (vk == VK_ESCAPE)
+                return Mac.CGEventSourceKeyState(Mac.CombinedSession, Mac.EscapeKey) ? unchecked((short)0x8000) : (short)0;
             return Mac.CGEventSourceButtonState(Mac.CombinedSession, vk == VK_RBUTTON ? 1u : 0u) ? unchecked((short)0x8000) : (short)0;
         }
     }
@@ -205,6 +207,7 @@ namespace FlyingSwordTrail
         private const string ObjC = "/usr/lib/libobjc.A.dylib";
 
         public const int CombinedSession = 0;
+        public const ushort EscapeKey = 0x35;
         public const uint Utf8 = 0x08000100;
 
         [StructLayout(LayoutKind.Sequential)] public struct CGPoint { public double X, Y; }
@@ -220,6 +223,7 @@ namespace FlyingSwordTrail
         [DllImport(CG)] public static extern IntPtr CGEventCreate(IntPtr source);
         [DllImport(CG)] public static extern CGPoint CGEventGetLocation(IntPtr e);
         [DllImport(CG)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool CGEventSourceButtonState(int state, uint button);
+        [DllImport(CG)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool CGEventSourceKeyState(int state, ushort key);
         [DllImport(CG)] public static extern ulong CGEventSourceFlagsState(int state);
         [DllImport(CG)] public static extern uint CGEventSourceCounterForEventType(int state, uint type);
         [DllImport(CG)] public static extern int CGDisplayHideCursor(uint display);
