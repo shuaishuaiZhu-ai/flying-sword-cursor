@@ -14,13 +14,15 @@ PREVIEW_DIR = os.path.join(BASE_DIR, "preview")
 os.makedirs(CURSORS_ROOT, exist_ok=True)
 os.makedirs(PREVIEW_DIR, exist_ok=True)
 
-# Verified Windows 11 2x ultra-HD cursor resolutions:
-# - .ani uses single 160x160 native frame per animation step -> 1:1 pixel-sharp at CursorBaseSize=128 (125% DPI = 160px)
-#   and scales cleanly from 48px to 200px via Windows DWM!
-# - .cur embeds [192, 160, 128, 96, 80, 64]
-ANI_SIZES = [160]
-CUR_SIZES = [192, 160, 128, 96, 80, 64]
-MASTER_SIZE = 768  # 4.8x supersampling over 160px
+# Windows shows a pointer at CursorBaseSize x display scale.
+# - .ani: one size per file. Windows refuses animated pointers with several bitmap sizes.
+#   160 is pixel-sharp for CursorBaseSize=128 at 125%. The app uses the 256 px files above that.
+# - .cur: Windows picks the best of the embedded sizes.
+ANI_SIZE = 160
+LARGE_ANI_SIZE = 256
+LARGE_ROOT = os.path.join(BASE_DIR, "large", "cursors")
+CUR_SIZES = [256, 192, 160, 128, 96, 80, 64]
+MASTER_SIZE = 768  # 3x supersampling over 256px
 CURSOR_WIDTH = 1.95       # cursors are small, so the sword is stockier than in the array
 CURSOR_HALF_WIDTH = 0.125
 
@@ -679,16 +681,22 @@ def generate_one_style(style_key):
         with open(os.path.join(out_dir, fn), "wb") as f:
             f.write(build_cur_bytes(img, hs, sizes=sizes, is_icon=is_icon))
 
+    large_dir = os.path.join(LARGE_ROOT, style_key)
+    os.makedirs(large_dir, exist_ok=True)
+
     def save_ani(fn, render_fn, n_frames, jiffies):
-        blobs = []
+        blobs, large_blobs = [], []
         mid_img = None
         for i in range(n_frames):
             img, hs = render_fn(i / float(n_frames))
-            blobs.append(build_cur_bytes(img, hs, sizes=ANI_SIZES))
+            blobs.append(build_cur_bytes(img, hs, sizes=[ANI_SIZE]))
+            large_blobs.append(build_cur_bytes(img, hs, sizes=[LARGE_ANI_SIZE]))
             if i == n_frames // 3:
                 mid_img = img
         with open(os.path.join(out_dir, fn), "wb") as f:
             f.write(build_ani_bytes(blobs, jiffies=jiffies))
+        with open(os.path.join(large_dir, fn), "wb") as f:
+            f.write(build_ani_bytes(large_blobs, jiffies=jiffies))
         return mid_img
 
     norm_img = save_ani("normal.ani", lambda p: render_normal_frame(style_key, p, "normal"), 12, 4)
@@ -765,7 +773,7 @@ def build_gallery_preview():
 
 
 def main():
-    print("Forging 5 Legendary Xianxia Flying Sword Suites (160px native .ani + 192px .cur)...")
+    print("Forging 5 Legendary Xianxia Flying Sword Suites (.ani and .cur up to 256px)...")
     with ProcessPoolExecutor(max_workers=min(5, os.cpu_count() or 4)) as ex:
         for style_key in ex.map(generate_one_style, STYLE_ORDER):
             print(f"  [DONE] {style_key} ({SWORD_STYLES[style_key]['name']})")

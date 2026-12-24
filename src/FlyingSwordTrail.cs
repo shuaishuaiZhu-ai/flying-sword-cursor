@@ -167,7 +167,8 @@ namespace FlyingSwordTrail
     public class MonitorInfoData
     {
         public int Left, Top, Right, Bottom;
-        public double DpiX, DpiY;
+        public double DpiX, DpiY;   // DPI of the overlay window, converts physical pixels to DIPs
+        public double PointerDpi;   // Windows scales the system pointer with this DPI
         public double PixelScale = 1.0;
         public bool IsPrimary;
         public int Width { get { return Right - Left; } }
@@ -1965,6 +1966,10 @@ namespace FlyingSwordTrail
         [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
 
+        public const uint SPI_SETCURSORS = 0x0057;
+        // Undocumented. The size slider in Windows Settings uses it. pvParam is the size in pixels, 32 to 256.
+        public const uint SPI_SETCURSORSIZE = 0x2029;
+
         public static List<MonitorInfoData> GetMonitors()
         {
             List<MonitorInfoData> list = new List<MonitorInfoData>();
@@ -1980,7 +1985,11 @@ namespace FlyingSwordTrail
                     MonitorInfoData md = new MonitorInfoData();
                     md.Left = mi.rcMonitor.Left; md.Top = mi.rcMonitor.Top;
                     md.Right = mi.rcMonitor.Right; md.Bottom = mi.rcMonitor.Bottom;
-                    md.DpiX = dx; md.DpiY = dy; md.IsPrimary = (mi.dwFlags & 1) != 0;
+                    // WPF draws every window of this program at the system DPI, also on monitors with a different scale.
+                    // Converting with the DPI of the monitor would put the effects in the wrong place there.
+                    DpiScale window = VisualTreeHelper.GetDpi(new DrawingVisual());
+                    md.DpiX = window.PixelsPerInchX; md.DpiY = window.PixelsPerInchY;
+                    md.PointerDpi = dx; md.IsPrimary = (mi.dwFlags & 1) != 0;
                     list.Add(md);
                 }
                 return true;
@@ -2385,7 +2394,7 @@ namespace FlyingSwordTrail
 
         public static int ReadCursorBaseSize()
         {
-            int baseSize = 128;
+            int baseSize = 32; // Windows default when the value is missing
             try
             {
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Cursors", false))
@@ -2405,20 +2414,22 @@ namespace FlyingSwordTrail
             return baseSize;
         }
 
-        public static double DetectRenderedCursorPx()
+        public static double DetectRenderedCursorPx() { return ReadCursorBaseSize() * PointerScale(); }
+
+        /// <summary>Display scale of the primary monitor, 1.25 = 125%. Windows enlarges the pointer by it.</summary>
+        public static double PointerScale()
         {
-            double baseSize = ReadCursorBaseSize();
             double dpiScale = 1.0;
             try
             {
                 List<MonitorInfoData> mons = NativeMethods.GetMonitors();
                 for (int i = 0; i < mons.Count; i++)
                 {
-                    if (mons[i].IsPrimary) { dpiScale = mons[i].DpiX / 96.0; break; }
+                    if (mons[i].IsPrimary) { dpiScale = mons[i].PointerDpi / 96.0; break; }
                 }
             }
             catch { }
-            return baseSize * dpiScale;
+            return dpiScale;
         }
 #endif
 
@@ -3148,6 +3159,7 @@ namespace FlyingSwordTrail
             _baseDir = baseDir;
             _applyCursors = applyCursors;
             _engine = new SwordTrailEngine(baseDir);
+            LoadSettings();
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
         }
 
@@ -3158,6 +3170,7 @@ namespace FlyingSwordTrail
             SetupMouseHook();
             SetupTrayIcon();
             if (_applyCursors) ApplyCursorsOnLaunch();
+            if (RefreshSwordFiles()) ReloadCursors();
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
             _idleFallbackTimer = new System.Windows.Threading.DispatcherTimer();
@@ -3173,6 +3186,51 @@ namespace FlyingSwordTrail
                 }
             };
             _idleFallbackTimer.Start();
+        }
+
+        private const string SettingsKey = @"Software\FlyingSwordTrail";
+
+        /// <summary>Restores the menu choices. The sword and its size are not here, Windows keeps them with the pointers.</summary>
+        private void LoadSettings()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(SettingsKey, false))
+                {
+                    if (key == null) return;
+                    _engine.Mode = (TrailMode)ReadSetting(key, "TrailMode", 2, (int)_engine.Mode);
+                    _engine.LengthPreset = (TrailLengthPreset)ReadSetting(key, "TrailLength", 2, (int)_engine.LengthPreset);
+                    ArrayFormation formation = (ArrayFormation)ReadSetting(key, "ArrayFormation", 2, (int)_engine.SelectedFormation);
+                    if (formation != _engine.SelectedFormation) _engine.SelectedFormation = formation;
+                    _engine.ClickRippleEnabled = ReadSetting(key, "ClickRipple", 1, 1) == 1;
+                    _engine.CircleDetector.Enabled = ReadSetting(key, "CircleGesture", 1, 1) == 1;
+                    _engine.CircleDetector.RequireCtrl = ReadSetting(key, "CircleNeedsCtrl", 1, 0) == 1;
+                }
+            }
+            catch { } // unreadable: keep the defaults
+        }
+
+        private static int ReadSetting(RegistryKey key, string name, int max, int fallback)
+        {
+            object v = key.GetValue(name);
+            return v is int && (int)v >= 0 && (int)v <= max ? (int)v : fallback;
+        }
+
+        private void SaveSettings()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(SettingsKey))
+                {
+                    key.SetValue("TrailMode", (int)_engine.Mode);
+                    key.SetValue("TrailLength", (int)_engine.LengthPreset);
+                    key.SetValue("ArrayFormation", (int)_engine.SelectedFormation);
+                    key.SetValue("ClickRipple", _engine.ClickRippleEnabled ? 1 : 0);
+                    key.SetValue("CircleGesture", _engine.CircleDetector.Enabled ? 1 : 0);
+                    key.SetValue("CircleNeedsCtrl", _engine.CircleDetector.RequireCtrl ? 1 : 0);
+                }
+            }
+            catch { }
         }
 
         private void WakeRenderLoop(double now)
@@ -3213,6 +3271,7 @@ namespace FlyingSwordTrail
             {
                 SetupOverlays();
                 _engine.RefreshTailOffset();
+                if (RefreshSwordFiles()) ReloadCursors();
             }));
         }
 
@@ -3335,10 +3394,12 @@ namespace FlyingSwordTrail
 
             // 2. Sword Size presets (up to 2x 160px native!)
             Forms.ToolStripMenuItem miSize = new Forms.ToolStripMenuItem("飞剑大小");
-            _miSize48 = new Forms.ToolStripMenuItem("精巧 (48 · 约60px)");
-            _miSize64 = new Forms.ToolStripMenuItem("经典 (64 · 约80px)");
-            _miSize96 = new Forms.ToolStripMenuItem("威武 (96 · 约120px)");
-            _miSize128 = new Forms.ToolStripMenuItem("至尊2倍 (128 · 约160px 推荐)");
+            _miSize48 = new Forms.ToolStripMenuItem();
+            _miSize64 = new Forms.ToolStripMenuItem();
+            _miSize96 = new Forms.ToolStripMenuItem();
+            _miSize128 = new Forms.ToolStripMenuItem();
+            UpdateSizeTexts();
+            miSize.DropDownOpening += delegate { UpdateSizeTexts(); }; // the display scale can change while running
             _miSize48.Click += delegate { ApplySwordSize(48); };
             _miSize64.Click += delegate { ApplySwordSize(64); };
             _miSize96.Click += delegate { ApplySwordSize(96); };
@@ -3356,6 +3417,7 @@ namespace FlyingSwordTrail
             {
                 _engine.CircleDetector.Enabled = !_engine.CircleDetector.Enabled;
                 if (!_engine.CircleDetector.Enabled) _engine.CircleDetector.Reset();
+                SaveSettings();
                 UpdateMenuChecks();
             };
             miArray.DropDownItems.Add(_miCircleEnable);
@@ -3365,6 +3427,7 @@ namespace FlyingSwordTrail
             {
                 _engine.CircleDetector.RequireCtrl = !_engine.CircleDetector.RequireCtrl;
                 _engine.CircleDetector.Reset();
+                SaveSettings();
                 UpdateMenuChecks();
             };
             miArray.DropDownItems.Add(_miCircleRequireCtrl);
@@ -3377,9 +3440,9 @@ namespace FlyingSwordTrail
             _miArrBagua = new Forms.ToolStripMenuItem("八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)");
             _miArrFive = new Forms.ToolStripMenuItem("五行圣剑大阵 (50剑 · 五芒阵盘五剑齐聚)");
             _miArrCrown = new Forms.ToolStripMenuItem("大庚剑阵 · 凡人72剑 (青竹蜂云剑+辟邪金雷+落花)");
-            _miArrBagua.Click += delegate { _engine.SelectedFormation = ArrayFormation.BaguaTiangang; UpdateMenuChecks(); };
-            _miArrFive.Click += delegate { _engine.SelectedFormation = ArrayFormation.FiveElements; UpdateMenuChecks(); };
-            _miArrCrown.Click += delegate { _engine.SelectedFormation = ArrayFormation.HeavenCrown; UpdateMenuChecks(); };
+            _miArrBagua.Click += delegate { _engine.SelectedFormation = ArrayFormation.BaguaTiangang; SaveSettings(); UpdateMenuChecks(); };
+            _miArrFive.Click += delegate { _engine.SelectedFormation = ArrayFormation.FiveElements; SaveSettings(); UpdateMenuChecks(); };
+            _miArrCrown.Click += delegate { _engine.SelectedFormation = ArrayFormation.HeavenCrown; SaveSettings(); UpdateMenuChecks(); };
             miArray.DropDownItems.Add(_miArrBagua);
             miArray.DropDownItems.Add(_miArrFive);
             miArray.DropDownItems.Add(_miArrCrown);
@@ -3392,9 +3455,9 @@ namespace FlyingSwordTrail
             _miModeSmart = new Forms.ToolStripMenuItem("灵动御剑 (移动轻尾 + 拖动爆发)");
             _miModeTurbo = new Forms.ToolStripMenuItem("狂飙剑仙 (全程高能炫酷双丝剑尾)");
             _miModeDragOnly = new Forms.ToolStripMenuItem("仅拖动显示 (按住拖动时触发)");
-            _miModeSmart.Click += delegate { _engine.Mode = TrailMode.Smart; UpdateMenuChecks(); };
-            _miModeTurbo.Click += delegate { _engine.Mode = TrailMode.Turbo; UpdateMenuChecks(); };
-            _miModeDragOnly.Click += delegate { _engine.Mode = TrailMode.DragOnly; UpdateMenuChecks(); };
+            _miModeSmart.Click += delegate { _engine.Mode = TrailMode.Smart; SaveSettings(); UpdateMenuChecks(); };
+            _miModeTurbo.Click += delegate { _engine.Mode = TrailMode.Turbo; SaveSettings(); UpdateMenuChecks(); };
+            _miModeDragOnly.Click += delegate { _engine.Mode = TrailMode.DragOnly; SaveSettings(); UpdateMenuChecks(); };
             miModes.DropDownItems.Add(_miModeSmart);
             miModes.DropDownItems.Add(_miModeTurbo);
             miModes.DropDownItems.Add(_miModeDragOnly);
@@ -3404,20 +3467,21 @@ namespace FlyingSwordTrail
             _miLenShort = new Forms.ToolStripMenuItem("短 (轻盈干练)");
             _miLenMed = new Forms.ToolStripMenuItem("中 (平衡推荐)");
             _miLenLong = new Forms.ToolStripMenuItem("长 (飘逸拉风)");
-            _miLenShort.Click += delegate { _engine.LengthPreset = TrailLengthPreset.Short; UpdateMenuChecks(); };
-            _miLenMed.Click += delegate { _engine.LengthPreset = TrailLengthPreset.Medium; UpdateMenuChecks(); };
-            _miLenLong.Click += delegate { _engine.LengthPreset = TrailLengthPreset.Long; UpdateMenuChecks(); };
+            _miLenShort.Click += delegate { _engine.LengthPreset = TrailLengthPreset.Short; SaveSettings(); UpdateMenuChecks(); };
+            _miLenMed.Click += delegate { _engine.LengthPreset = TrailLengthPreset.Medium; SaveSettings(); UpdateMenuChecks(); };
+            _miLenLong.Click += delegate { _engine.LengthPreset = TrailLengthPreset.Long; SaveSettings(); UpdateMenuChecks(); };
             miLen.DropDownItems.Add(_miLenShort);
             miLen.DropDownItems.Add(_miLenMed);
             miLen.DropDownItems.Add(_miLenLong);
             menu.Items.Add(miLen);
 
             _miClickRipple = new Forms.ToolStripMenuItem("点击剑气涟漪");
-            _miClickRipple.Checked = true;
+            _miClickRipple.Checked = _engine.ClickRippleEnabled;
             _miClickRipple.Click += delegate
             {
                 _engine.ClickRippleEnabled = !_engine.ClickRippleEnabled;
                 _miClickRipple.Checked = _engine.ClickRippleEnabled;
+                SaveSettings();
             };
             menu.Items.Add(_miClickRipple);
 
@@ -3432,6 +3496,7 @@ namespace FlyingSwordTrail
             menu.Items.Add(miRestoreCursor);
 
             _miStartup = new Forms.ToolStripMenuItem("开机自动启动飞剑特效");
+            RepairStartupPath();
             _miStartup.Checked = IsStartupEnabled();
             _miStartup.Click += delegate { ToggleStartup(); };
             menu.Items.Add(_miStartup);
@@ -3449,6 +3514,15 @@ namespace FlyingSwordTrail
             UpdateMenuChecks();
         }
 
+        private void UpdateSizeTexts()
+        {
+            double scale = SwordTrailEngine.PointerScale();
+            _miSize48.Text = string.Format("精巧 (48 · 约{0:0}px)", 48 * scale);
+            _miSize64.Text = string.Format("经典 (64 · 约{0:0}px)", 64 * scale);
+            _miSize96.Text = string.Format("威武 (96 · 约{0:0}px)", 96 * scale);
+            _miSize128.Text = string.Format("至尊2倍 (128 · 约{0:0}px 推荐)", 128 * scale);
+        }
+
         private void TriggerSwordArrayCenter()
         {
             List<MonitorInfoData> mons = NativeMethods.GetMonitors();
@@ -3461,38 +3535,75 @@ namespace FlyingSwordTrail
             WakeRenderLoop(now);
         }
 
+        /// <summary>
+        /// The animated pointers come in 160 px and 256 px. Windows blurs the small ones when it has to enlarge them.
+        /// The path must end with \cursors\style\file: BackupCursors and older versions recognize the swords by it.
+        /// </summary>
+        private string SwordAnimation(string styleKey, string file)
+        {
+            string large = Path.Combine(_baseDir, "large", "cursors", styleKey, file);
+            return SwordTrailEngine.DetectRenderedCursorPx() > 160.0 && File.Exists(large) ? large : Path.Combine(_baseDir, "cursors", styleKey, file);
+        }
+
+        private void WriteSwordFiles(string styleKey)
+        {
+            string dir = Path.Combine(_baseDir, "cursors", styleKey);
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Cursors", true))
+            {
+                if (key != null)
+                {
+                    key.SetValue("Arrow", SwordAnimation(styleKey, "normal.ani"));
+                    key.SetValue("Hand", SwordAnimation(styleKey, "link.ani"));
+                    key.SetValue("Wait", SwordAnimation(styleKey, "busy.ani"));
+                    key.SetValue("AppStarting", SwordAnimation(styleKey, "working.ani"));
+                    key.SetValue("Help", SwordAnimation(styleKey, "help.ani"));
+                    key.SetValue("IBeam", Path.Combine(dir, "ibeam.cur"));
+                    key.SetValue("Crosshair", Path.Combine(dir, "cross.cur"));
+                    key.SetValue("SizeNS", Path.Combine(dir, "ns.cur"));
+                    key.SetValue("SizeWE", Path.Combine(dir, "we.cur"));
+                    key.SetValue("SizeNWSE", Path.Combine(dir, "nwse.cur"));
+                    key.SetValue("SizeNESW", Path.Combine(dir, "nesw.cur"));
+                    key.SetValue("SizeAll", Path.Combine(dir, "move.cur"));
+                    key.SetValue("UpArrow", Path.Combine(dir, "up.cur"));
+                    key.SetValue("No", Path.Combine(dir, "no.cur"));
+                    key.SetValue("NWPen", SwordAnimation(styleKey, "normal.ani"));
+                    key.SetValue("Person", SwordAnimation(styleKey, "link.ani"));
+                    key.SetValue("Pin", SwordAnimation(styleKey, "link.ani"));
+                    key.SetValue("", _engine.Themes[styleKey].DisplayName + " (Flying Sword)");
+                    key.SetValue("Scheme Source", 1, RegistryValueKind.DWord);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Switches between the 160 px and 256 px files after the size or the display scale has changed.
+        /// Returns true when Windows has to reload the pointers.
+        /// </summary>
+        private bool RefreshSwordFiles()
+        {
+            try
+            {
+                string arrow;
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Cursors", false)) arrow = key == null ? null : key.GetValue("Arrow") as string;
+                string style = SwordTrailEngine.DetectCurrentStyleKey();
+                // Leave the user's own pointers alone.
+                if (arrow == null || !arrow.StartsWith(_baseDir + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+                if (string.Equals(arrow, SwordAnimation(style, "normal.ani"), StringComparison.OrdinalIgnoreCase)) return false;
+                WriteSwordFiles(style);
+                return true;
+            }
+            catch { return false; }
+        }
+
         private void ApplySwordStyle(string styleKey)
         {
             try
             {
                 string dir = Path.Combine(_baseDir, "cursors", styleKey);
                 if (!Directory.Exists(dir)) return;
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Cursors", true))
-                {
-                    if (key != null)
-                    {
-                        key.SetValue("Arrow", Path.Combine(dir, "normal.ani"));
-                        key.SetValue("Hand", Path.Combine(dir, "link.ani"));
-                        key.SetValue("Wait", Path.Combine(dir, "busy.ani"));
-                        key.SetValue("AppStarting", Path.Combine(dir, "working.ani"));
-                        key.SetValue("Help", Path.Combine(dir, "help.ani"));
-                        key.SetValue("IBeam", Path.Combine(dir, "ibeam.cur"));
-                        key.SetValue("Crosshair", Path.Combine(dir, "cross.cur"));
-                        key.SetValue("SizeNS", Path.Combine(dir, "ns.cur"));
-                        key.SetValue("SizeWE", Path.Combine(dir, "we.cur"));
-                        key.SetValue("SizeNWSE", Path.Combine(dir, "nwse.cur"));
-                        key.SetValue("SizeNESW", Path.Combine(dir, "nesw.cur"));
-                        key.SetValue("SizeAll", Path.Combine(dir, "move.cur"));
-                        key.SetValue("UpArrow", Path.Combine(dir, "up.cur"));
-                        key.SetValue("No", Path.Combine(dir, "no.cur"));
-                        key.SetValue("NWPen", Path.Combine(dir, "normal.ani"));
-                        key.SetValue("Person", Path.Combine(dir, "link.ani"));
-                        key.SetValue("Pin", Path.Combine(dir, "link.ani"));
-                        key.SetValue("", _engine.Themes[styleKey].DisplayName + " (Flying Sword)");
-                        key.SetValue("Scheme Source", 1, RegistryValueKind.DWord);
-                    }
-                }
-                NativeMethods.SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0x02);
+                if (!File.Exists(CursorBackupPath)) BackupCursors();
+                WriteSwordFiles(styleKey);
+                ReloadCursors();
                 _engine.SetStyle(styleKey);
                 UpdateTrayIconImage(styleKey);
                 UpdateMenuChecks();
@@ -3500,15 +3611,31 @@ namespace FlyingSwordTrail
             catch { }
         }
 
+        /// <summary>Makes Windows use the pointers and the size stored in the registry.</summary>
+        private static void ReloadCursors()
+        {
+            NativeMethods.SystemParametersInfo(NativeMethods.SPI_SETCURSORS, 0, IntPtr.Zero, 0x02);
+            // SPI_SETCURSORS reloads the files only. The size needs its own call, or it changes at the next login.
+            int size = SwordTrailEngine.ReadCursorBaseSize();
+            NativeMethods.SystemParametersInfo(NativeMethods.SPI_SETCURSORSIZE, 0, new IntPtr(size), 0x01);
+            // The size slider in Windows Settings: 1 = 32 px, 16 px per step. A stale value can override the size.
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Accessibility"))
+            {
+                key.SetValue("CursorSize", Math.Max(1, Math.Min(15, (size - 16) / 16)), RegistryValueKind.DWord);
+            }
+        }
+
         private void ApplySwordSize(int baseSize)
         {
             try
             {
+                if (!File.Exists(CursorBackupPath)) BackupCursors();
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Cursors", true))
                 {
                     if (key != null) key.SetValue("CursorBaseSize", baseSize, RegistryValueKind.DWord);
                 }
-                NativeMethods.SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0x02);
+                RefreshSwordFiles();
+                ReloadCursors();
                 _engine.RefreshTailOffset();
                 UpdateMenuChecks();
             }
@@ -3569,15 +3696,31 @@ namespace FlyingSwordTrail
             catch { return false; }
         }
 
-        private void ToggleStartup()
+        private static string StartupCommand { get { return "\"" + Process.GetCurrentProcess().MainModule.FileName + "\" --startup"; } }
+
+        /// <summary>The start entry holds a full path. Correct it after the user has moved the program.</summary>
+        private void RepairStartupPath()
         {
+            if (!IsStartupEnabled()) return;
             try
             {
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
                 {
-                    if (key == null) return;
+                    if (key.GetValue("FlyingSwordTrail") as string != StartupCommand) key.SetValue("FlyingSwordTrail", StartupCommand);
+                }
+            }
+            catch { }
+        }
+
+        private void ToggleStartup()
+        {
+            try
+            {
+                // A new Windows account may not have the Run key yet.
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                {
                     if (IsStartupEnabled()) { key.DeleteValue("FlyingSwordTrail", false); _miStartup.Checked = false; }
-                    else { key.SetValue("FlyingSwordTrail", "\"" + Process.GetCurrentProcess().MainModule.FileName + "\" --startup"); _miStartup.Checked = true; }
+                    else { key.SetValue("FlyingSwordTrail", StartupCommand); _miStartup.Checked = true; }
                 }
             }
             catch { }
@@ -3622,7 +3765,9 @@ namespace FlyingSwordTrail
                     {
                         // The pointers came from the folder version. Its backup holds the user's real pointers.
                         // An empty backup restores the Windows defaults.
-                        string old = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(arrow), @"..\..\original_cursors_backup.json"));
+                        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(arrow), @"..\.."));
+                        if (Path.GetFileName(root) == "large") root = Path.GetDirectoryName(root);
+                        string old = Path.Combine(root, "original_cursors_backup.json");
                         if (File.Exists(old)) File.Copy(old, CursorBackupPath);
                         else File.WriteAllText(CursorBackupPath, "{}");
                     }
@@ -3660,7 +3805,7 @@ namespace FlyingSwordTrail
                         }
                     }
                 }
-                NativeMethods.SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0x02);
+                ReloadCursors();
                 _engine.RefreshTailOffset();
                 UpdateMenuChecks();
                 return true;
