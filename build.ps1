@@ -44,7 +44,7 @@ Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::Open($assets, "Create")
 try {
     # The skipped PNGs are only used by the README and the generators.
-    Get-ChildItem "$proj\cursors", "$proj\effects" -Recurse -File |
+    Get-ChildItem "$proj\cursors", "$proj\large", "$proj\effects" -Recurse -File |
         Where-Object { $_.Name -notlike "preview_*" -and $_.Name -ne "cursor_160.png" } |
         ForEach-Object {
             $name = $_.FullName.Substring($proj.Length + 1).Replace("\", "/")
