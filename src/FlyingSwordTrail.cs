@@ -11,6 +11,8 @@ using System.Windows.Media.Media3D;
 // MAC is defined by mac/FlyingSwordTrail.Mac.csproj. That build shares the effects and replaces the desktop integration.
 #if !MAC
 using System.Windows.Interop;
+using System.IO.Compression;
+using System.Web.Script.Serialization;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
@@ -3114,6 +3116,7 @@ namespace FlyingSwordTrail
     public class FlyingSwordApp : Application
     {
         private readonly string _baseDir;
+        private readonly bool _applyCursors;
         private readonly SwordTrailEngine _engine;
         private readonly List<TrailOverlayWindow> _overlays = new List<TrailOverlayWindow>();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -3140,9 +3143,10 @@ namespace FlyingSwordTrail
         private System.Windows.Threading.Dispatcher _hookDispatcher;
         private System.Windows.Threading.DispatcherTimer _idleFallbackTimer;
 
-        public FlyingSwordApp(string baseDir)
+        public FlyingSwordApp(string baseDir, bool applyCursors)
         {
             _baseDir = baseDir;
+            _applyCursors = applyCursors;
             _engine = new SwordTrailEngine(baseDir);
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
         }
@@ -3153,6 +3157,7 @@ namespace FlyingSwordTrail
             SetupOverlays();
             SetupMouseHook();
             SetupTrayIcon();
+            if (_applyCursors) ApplyCursorsOnLaunch();
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
             _idleFallbackTimer = new System.Windows.Threading.DispatcherTimer();
@@ -3421,8 +3426,8 @@ namespace FlyingSwordTrail
             Forms.ToolStripMenuItem miRestoreCursor = new Forms.ToolStripMenuItem("一键恢复系统默认鼠标");
             miRestoreCursor.Click += delegate
             {
-                RunScript("restore_cursor.ps1");
-                _trayIcon.ShowBalloonTip(2200, "仙侠飞剑鼠标", "已恢复为您原来的 Windows 默认鼠标。", Forms.ToolTipIcon.Info);
+                bool ok = RestoreCursors();
+                _trayIcon.ShowBalloonTip(2200, "仙侠飞剑鼠标", ok ? "已恢复为您原来的 Windows 默认鼠标。" : "没有找到鼠标备份，未做改动。", ok ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
             };
             menu.Items.Add(miRestoreCursor);
 
@@ -3572,25 +3577,95 @@ namespace FlyingSwordTrail
                 {
                     if (key == null) return;
                     if (IsStartupEnabled()) { key.DeleteValue("FlyingSwordTrail", false); _miStartup.Checked = false; }
-                    else { key.SetValue("FlyingSwordTrail", "\"" + Process.GetCurrentProcess().MainModule.FileName + "\""); _miStartup.Checked = true; }
+                    else { key.SetValue("FlyingSwordTrail", "\"" + Process.GetCurrentProcess().MainModule.FileName + "\" --startup"); _miStartup.Checked = true; }
                 }
             }
             catch { }
         }
 
-        private void RunScript(string scriptName)
+        // Every value under Control Panel\Cursors that this program writes. "" is the scheme name.
+        private static readonly string[] CursorValueNames =
+        {
+            "Arrow", "Hand", "Wait", "AppStarting", "Help", "IBeam", "Crosshair", "SizeNS", "SizeWE", "SizeNWSE",
+            "SizeNESW", "SizeAll", "UpArrow", "No", "NWPen", "Person", "Pin", "", "Scheme Source", "CursorBaseSize"
+        };
+
+        private string CursorBackupPath { get { return Path.Combine(_baseDir, "original_cursors_backup.json"); } }
+
+        private void ApplyCursorsOnLaunch()
         {
             try
             {
-                string path = Path.Combine(_baseDir, scriptName);
-                if (!File.Exists(path)) return;
-                ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = "powershell.exe";
-                psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + path + "\"";
-                psi.CreateNoWindow = true; psi.UseShellExecute = false;
-                Process.Start(psi);
+                bool alreadySword = BackupCursors();
+                if (!alreadySword) ApplySwordSize(128);
+                ApplySwordStyle(_engine.ActiveTheme.Key);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // Without a backup the user could not get the old pointers back, so they stay unchanged.
+                _trayIcon.ShowBalloonTip(4000, "仙侠飞剑鼠标", "鼠标指针备份失败，未更换指针：" + ex.Message, Forms.ToolTipIcon.Warning);
+            }
+        }
+
+        /// <summary>
+        /// Saves the user's pointers. Returns true when the sword pointers are already in use; those are never saved as the original.
+        /// The file format matches apply_cursor.ps1.
+        /// </summary>
+        private bool BackupCursors()
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Control Panel\Cursors"))
+            {
+                string arrow = key.GetValue("Arrow") as string ?? "";
+                if (arrow.EndsWith(@"\cursors\" + SwordTrailEngine.DetectCurrentStyleKey() + @"\normal.ani", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!File.Exists(CursorBackupPath))
+                    {
+                        // The pointers came from the folder version. Its backup holds the user's real pointers.
+                        // An empty backup restores the Windows defaults.
+                        string old = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(arrow), @"..\..\original_cursors_backup.json"));
+                        if (File.Exists(old)) File.Copy(old, CursorBackupPath);
+                        else File.WriteAllText(CursorBackupPath, "{}");
+                    }
+                    return true;
+                }
+
+                Dictionary<string, object> values = new Dictionary<string, object>();
+                foreach (string name in key.GetValueNames())
+                {
+                    object v = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (v is string || v is int) values[name.Length == 0 ? "(default)" : name] = v;
+                }
+                File.WriteAllText(CursorBackupPath, new JavaScriptSerializer().Serialize(values));
+                return false;
+            }
+        }
+
+        private bool RestoreCursors()
+        {
+            try
+            {
+                if (!File.Exists(CursorBackupPath)) return false;
+                Dictionary<string, object> values = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(CursorBackupPath));
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Control Panel\Cursors"))
+                {
+                    foreach (string name in CursorValueNames) key.DeleteValue(name, false);
+                    foreach (KeyValuePair<string, object> kv in values)
+                    {
+                        string name = kv.Key == "(default)" ? "" : kv.Key;
+                        if (kv.Value is int) key.SetValue(name, kv.Value, RegistryValueKind.DWord);
+                        else
+                        {
+                            string text = kv.Value as string ?? "";
+                            key.SetValue(name, text, text.Contains("%") ? RegistryValueKind.ExpandString : RegistryValueKind.String);
+                        }
+                    }
+                }
+                NativeMethods.SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0x02);
+                _engine.RefreshTailOffset();
+                UpdateMenuChecks();
+                return true;
+            }
+            catch { return false; }
         }
 
         protected override void OnExit(ExitEventArgs e)
@@ -3773,12 +3848,45 @@ namespace FlyingSwordTrail
     {
         private static Mutex _singleInstanceMutex;
 
+        // Only the single-file build embeds this resource. See build.ps1.
+        private const string AssetsResource = "assets.zip";
+
+        /// <summary>
+        /// Unpacks the embedded assets and returns their folder.
+        /// Windows loads pointers from file paths at every login, so the folder must be permanent, not a temp folder.
+        /// </summary>
+        private static string ExtractAssets()
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlyingSwordTrail");
+            Directory.CreateDirectory(dir);
+            string marker = Path.Combine(dir, "assets.version");
+            string version = typeof(Program).Module.ModuleVersionId.ToString();
+            bool sameVersion = File.Exists(marker) && File.ReadAllText(marker) == version;
+            using (ZipArchive zip = new ZipArchive(typeof(Program).Assembly.GetManifestResourceStream(AssetsResource), ZipArchiveMode.Read))
+            {
+                foreach (ZipArchiveEntry entry in zip.Entries)
+                {
+                    FileInfo file = new FileInfo(Path.Combine(dir, entry.FullName.Replace('/', '\\')));
+                    if (sameVersion && file.Exists && file.Length == entry.Length) continue;
+                    file.Directory.Create();
+                    using (Stream src = entry.Open())
+                    using (FileStream dst = file.Create()) src.CopyTo(dst);
+                }
+            }
+            // Written last, so an interrupted unpack is repeated on the next start.
+            File.WriteAllText(marker, version);
+            return dir;
+        }
+
         [STAThread]
         public static void Main(string[] args)
         {
             try { NativeMethods.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
             string baseDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            bool standalone = typeof(Program).Assembly.GetManifestResourceInfo(AssetsResource) != null;
+            bool atLogin = args != null && args.Length >= 1 && args[0] == "--startup";
 
+            if (standalone && args != null && args.Length >= 1 && !atLogin) baseDir = ExtractAssets();
             if (args != null && args.Length >= 2 && args[0] == "--preview-array")
             {
                 FlyingSwordApp.RenderArrayPreview(args[1], baseDir);
@@ -3793,11 +3901,25 @@ namespace FlyingSwordTrail
 
             bool createdNew;
             _singleInstanceMutex = new Mutex(true, "Local\\FlyingSwordTrailOverlay_SingleInstance_v1", out createdNew);
-            if (!createdNew) return;
+            if (!createdNew)
+            {
+                if (standalone && !atLogin) MessageBox.Show("飞剑鼠标已经在运行，请在屏幕右下角的托盘里找飞剑图标。\n如果运行的是旧版本，请先右键图标退出，再打开本程序。", "仙侠飞剑鼠标");
+                return;
+            }
 
             try
             {
-                FlyingSwordApp app = new FlyingSwordApp(baseDir);
+                if (standalone)
+                {
+                    try { baseDir = ExtractAssets(); }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show("释放素材失败，程序无法启动：\n" + ex.Message, "仙侠飞剑鼠标");
+                        return;
+                    }
+                }
+                // At login the pointers stay as the user left them, including restored defaults.
+                FlyingSwordApp app = new FlyingSwordApp(baseDir, standalone && !atLogin);
                 app.Run();
             }
             finally
