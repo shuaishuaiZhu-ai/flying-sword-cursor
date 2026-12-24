@@ -12,7 +12,7 @@ if (-not $SkipCursors) {
     python "$proj\src\generate_swords.py"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "[2/4] Rendering 3D sword views, array discs and petals..."
+    Write-Host "[2/4] Rendering 3D models, array discs and petals (needs Blender 4.5, takes about an hour on 8 cores)..."
     python "$proj\src\generate_array_assets.py"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

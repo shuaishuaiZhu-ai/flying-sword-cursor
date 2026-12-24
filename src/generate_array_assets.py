@@ -4,13 +4,24 @@ cursors/<key>/array_swords.png  one row of ROLL_FRAMES views, the sword rolled a
                                 Smaller copies follow below, one row per entry of LEVELS.
 effects/*.png                   grayscale masks, coloured at run time with the theme colours
 effects/dageng_{rim,ring}.png   shaded solids: gray is the light on the surface, alpha is the shape
+effects/giant_<key>.png         views of the giant sword of the long formation, rolled from its face to its edge
+effects/giant_<key>_halo.png    light around it
+effects/{valley,cliffs}.png     two landscape layers for the long formation
+effects/armillary.png           wide and narrow face of the gold rings around the crystal
+effects/crystal.png             FACETS cuts of the crystal plates
 effects/petals.png              one row of PETAL_FRAMES tumbling petals
 
-FlyingSwordTrail.cs hardcodes ROLL_FRAMES, LEVELS, HALF_WIDTH, PETAL_FRAMES, BOLT_ROWS and DISC_FILL. Change both sides together.
+The swords, rings, crystal and mountains are 3D models in array_models.py. Baking them needs Blender, see render_models.
+
+FlyingSwordTrail.cs hardcodes ROLL_FRAMES, LEVELS, HALF_WIDTH, GIANT_FRAMES, PETAL_FRAMES, BOLT_ROWS, FACETS, BAND_ROWS and DISC_FILL.
+array_models.py repeats the sizes of the views. Change all sides together.
 """
 import math
 import os
-from concurrent.futures import ProcessPoolExecutor
+import shutil
+import subprocess
+import tempfile
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -25,23 +36,235 @@ PREVIEW_DIR = os.path.join(BASE_DIR, "preview")
 ROLL_FRAMES = 16
 FRAME_H = 720
 LEVELS = (720, 540, 400, 300, 220, 160)  # frame heights. WPF has no mipmaps, so small swords would flicker.
-HALF_WIDTH = 0.105
-SLIM = 0.80
 PETAL_FRAMES = 8
+GIANT_FRAMES = 9
+GIANT_H = 1200        # keep the blade sharp during the final charge
+GIANT_PAD = 96        # room for its halo
 BOLT_ROWS = 8
+FACETS = 4            # cuts of the crystal plates
 DISC_FILL = 0.94      # the rest is margin for the glow of the outermost ring
 LANCZOS = Image.Resampling.LANCZOS
 
 
 # ---------------------------------------------------------------- swords
 
-def render_roll(job):
-    style, i = job
-    model = sword_model.build(style, SLIM, HALF_WIDTH, array=True)
-    # White light on one edge, gold on the other. The program mirrors the views to keep the light in one place.
-    sides = (sword_model.lin(225, 255, 240) * 1.5, sword_model.lin(255, 190, 80) * 1.5)
-    col, cov, emis = sword_model.render(model, style, FRAME_H, HALF_WIDTH, i * 180.0 / ROLL_FRAMES, sides=sides)
-    return sword_model.to_image(col * 0.8, cov, emis, style, aura=0.0, bloom=0.45)
+def model_image(folder, name, exposure, bloom):
+    """Tone-mapped picture of a rendered model. Its brightest parts get a soft halo."""
+    a = np.load(os.path.join(folder, name + ".npy"))
+    cover = np.clip(a[..., 3], 0, 1)
+    col = np.maximum(a[..., :3], 0) * exposure
+    hot = np.clip(col - 1.1 * cover[..., None], 0, 2.5) * 0.5
+    return sword_model.to_image(col, cover, hot, "qingming", aura=0.0, bloom=bloom)
+
+
+def save_sheet(im, path):
+    """PNG without data that nobody can see. This saves about a quarter.
+    Clear pixels lose their colour. The others are rounded to even values, an error of at most 1 in 255."""
+    x = np.array(im)
+    x[x[..., 3] == 0] = 0
+    x[..., :3] = np.minimum((x[..., :3].astype(int) + 1) // 2 * 2, 255)
+    Image.fromarray(x, "RGBA").save(path, optimize=True)
+
+
+def make_swords(folder):
+    """cursors/<key>/array_swords.png from the rolled views."""
+    preview = None
+    for si, style in enumerate(sword_model.STYLES):
+        row = [model_image(folder, f"sword_{style}_{i}", 0.85, 0.45) for i in range(ROLL_FRAMES)]
+        w = row[0].width
+        sheet = Image.new("RGBA", (w * ROLL_FRAMES, sum(LEVELS)))
+        y = 0
+        for h in LEVELS:
+            lw = w * h // FRAME_H
+            for i, im in enumerate(row):
+                small = im if h == FRAME_H else im.convert("RGBa").resize((lw, h), LANCZOS).convert("RGBA")
+                sheet.paste(small, (i * lw, y))
+            y += h
+        save_sheet(sheet, os.path.join(CURSORS_ROOT, style, "array_swords.png"))
+        preview = preview or Image.new("RGBA", (5 * (w * 3 + 24) + 24, FRAME_H + 40), (12, 16, 24, 255))
+        for j, i in enumerate((0, 4, 7)):
+            preview.alpha_composite(row[i], (24 + si * (w * 3 + 24) + j * w, 20))
+    preview.save(os.path.join(PREVIEW_DIR, "array_swords_preview.png"), optimize=True)
+
+
+def make_giants(folder):
+    """effects/giant_<key>.png: views from the face to the edge. effects/giant_<key>_halo.png: light around it."""
+    for style in sword_model.STYLES:
+        row = [model_image(folder, f"giant_{style}_{i}", 0.90, 0.40) for i in range(GIANT_FRAMES)]
+        sheet = Image.new("RGBA", (row[0].width * GIANT_FRAMES, GIANT_H))
+        for i, im in enumerate(row):
+            sheet.paste(im, (i * im.width, 0))
+        save_sheet(sheet, os.path.join(EFFECTS_DIR, f"giant_{style}.png"))
+        giant_halo(row[0].getchannel("A")).save(os.path.join(EFFECTS_DIR, f"giant_{style}_halo.png"), optimize=True)
+
+
+def giant_halo(outline):
+    """Soft light only. The solid sword turns inside it, so a visible outline would not fit."""
+    a = Image.new("L", (outline.width + 2 * GIANT_PAD, outline.height + 2 * GIANT_PAD), 0)
+    a.paste(outline, (GIANT_PAD, GIANT_PAD))
+    near, wide = (np.asarray(a.filter(ImageFilter.GaussianBlur(q)), float) for q in (22, 46))
+    light = near + wide
+    # Full grey would turn white when it is coloured.
+    halo = Image.fromarray((150 * light / light.max()).astype(np.uint8))
+    return halo.resize((halo.width // 2, halo.height // 2), LANCZOS)     # it is blurred, so half the size is enough
+
+
+# ---------------------------------------------------------------- models, see array_models.py
+
+ENGRAVE = 5000        # pixels per sword length
+ENGRAVE_HALF = 0.05   # half the width covered by an engraving, uv_half in array_models.blade
+
+
+class Plate:
+    """Drawing board for the engraving of a blade, in sword lengths. red: metal inlay, green: cut lines, blue: light."""
+
+    def __init__(self):
+        self.size = (int(2 * ENGRAVE_HALF * ENGRAVE), ENGRAVE)
+        self.ch = {c: Image.new("L", self.size, 0) for c in "rgb"}
+        self.d = {c: ImageDraw.Draw(im) for c, im in self.ch.items()}
+
+    def xy(self, pts):
+        return [((x + ENGRAVE_HALF) * ENGRAVE, u * ENGRAVE) for x, u in pts]
+
+    def line(self, c, pts, width, both=False):
+        for sg in (1, -1) if both else (1,):
+            q = self.xy([(sg * x, u) for x, u in pts])
+            for k in c:
+                self.d[k].line(q, fill=255, width=max(1, int(round(width * ENGRAVE))), joint="curve")
+
+    def shape(self, c, pts, both=False, fill=255):
+        for sg in (1, -1) if both else (1,):
+            for k in c:
+                self.d[k].polygon(self.xy([(sg * x, u) for x, u in pts]), fill=fill)
+
+    def disc(self, c, x, u, r, fill=255, both=False):
+        for sg in (1, -1) if both else (1,):
+            (x0, y0), (x1, y1) = self.xy([(sg * x - r, u - r), (sg * x + r, u + r)])
+            for k in c:
+                self.d[k].ellipse((x0, y0, x1, y1), fill=fill)
+
+    def text(self, c, chars, u, step, size):
+        font = sword_model.cjk_font(int(size * ENGRAVE))
+        for i, ch in enumerate(chars if font else ""):
+            for k in c:
+                self.d[k].text(self.xy([(0, u + i * step)])[0], ch, font=font, fill=255, anchor="mm")
+
+    def leaf(self, c, x, u, deg, length, width, both=True):
+        a = math.radians(deg)
+        side, tip = [], []
+        for i in range(13):
+            t = i / 12
+            w = width * math.sin(math.pi * t ** 0.6) * (1 - 0.35 * t)
+            px, pu = x + math.sin(a) * length * t, u - math.cos(a) * length * t
+            side.append((px + math.cos(a) * w, pu + math.sin(a) * w))
+            tip.append((px - math.cos(a) * w, pu - math.sin(a) * w))
+        self.shape(c, side + tip[::-1], both)
+
+    def save(self, folder, name):
+        Image.merge("RGB", [self.ch[c].filter(ImageFilter.GaussianBlur(1.2)) for c in "rgb"]).save(os.path.join(folder, name + ".png"))
+
+
+def zigzag(rng, u0, u1, reach, step):
+    pts, u, sg = [], u0, 1
+    while u < u1:
+        pts.append((sg * reach * rng.uniform(0.35, 1.0), u))
+        u += step * rng.uniform(0.5, 1.5)
+        sg = -sg
+    return pts
+
+
+def engrave_qingming():
+    p, rng = Plate(), np.random.RandomState(4)
+    # The gold thunder of the bamboo sword runs down the channel. Four characters interrupt it.
+    for a, b in ((0.110, 0.345), (0.620, 0.700)):
+        p.line("rb", zigzag(rng, a, b, 0.0036, 0.011), 0.0016)
+    for u, pair in ((0.391, "青竹"), (0.529, "蜂雲")):
+        p.text("rb", pair, u, 0.0540, 0.046)
+    for n0, n1 in ((0.075, 0.205), (0.205, 0.345), (0.620, 0.715)):
+        x, m = 0.0205, 0.012
+        p.line("r", [(x, n0 + m), (x, n1 - m)], 0.0011, both=True)
+        for i in range(3):
+            u = n1 - 0.022 - i * (n1 - n0 - 0.045) / 3
+            p.leaf("r", 0.0125, u, 24, 0.030, 0.0030)
+            p.leaf("r", 0.0125, u - 0.003, -16, 0.026, 0.0026)
+            p.leaf("r", 0.0125, u - 0.006, 6, 0.036, 0.0028)
+    return p
+
+
+def engrave_chixiao():
+    """Heat map of the flame blade. blue: the molten seam, green: where the cracks glow."""
+    w, h = int(2 * ENGRAVE_HALF * ENGRAVE), ENGRAVE
+    x = ((np.arange(w) + 0.5) / ENGRAVE - ENGRAVE_HALF)[None, :]
+    u = ((np.arange(h) + 0.5) / ENGRAVE)[:, None]
+    tm = u / 0.735
+    amp = sword_model.sstep(0.04, 0.28, u) * (1 - 0.40 * tm)
+    d = np.abs(x)                       # the UV map follows the ripples
+    show = sword_model.sstep(0.02, 0.08, u) * sword_model.sstep(0.74, 0.70, u)
+    seam = np.exp(-(d / (0.0030 + 0.0012 * np.sin(u * 150 + 3 * np.sin(u * 41)))) ** 2)
+    halo = np.exp(-(d / 0.011) ** 2) * (0.30 + 0.12 * np.sin(u * 90 + 2 * np.sin(u * 23)))
+    crack = np.exp(-(d / 0.030) ** 2) * (0.35 + 0.65 * tm) * (0.6 + 0.4 * amp)
+    p = Plate()
+    for c, v in (("b", (seam + halo) * show), ("g", crack * show)):
+        p.ch[c] = Image.fromarray((np.clip(v, 0, 1) * 255).astype(np.uint8))
+    return p
+
+
+def engrave_zidian():
+    p, rng = Plate(), np.random.RandomState(9)
+    p.line("b", zigzag(rng, 0.080, 0.700, 0.0044, 0.012), 0.0015)
+    p.line("b", zigzag(rng, 0.095, 0.690, 0.0034, 0.009), 0.0007)
+    for u in np.arange(0.165, 0.69, 0.0175):       # forks cut into the flats
+        a = rng.uniform(0.006, 0.013)
+        p.line("g", [(0.0105, u), (0.0135, u - a * 0.6), (0.0175, u - a * 0.5), (0.0215, u - a * 1.6)], 0.0008, both=True)
+    for u in (0.262, 0.402, 0.556):
+        p.line("rb", [(0.012, u - 0.020), (0.030, u)], 0.0011, both=True)
+    return p
+
+
+def engrave_shuanghua():
+    p, rng = Plate(), np.random.RandomState(6)
+    p.line("b", [(0, 0.09), (0, 0.72)], 0.0012)
+    for u in np.arange(0.110, 0.71, 0.026):        # frost ferns
+        L = rng.uniform(0.014, 0.026)
+        p.line("b", [(0, u), (L, u - L * 1.5)], 0.0009, both=True)
+        for f in (0.35, 0.6, 0.82):
+            b = L * 0.42 * (1.1 - f)
+            x, y = L * f, u - L * 1.5 * f
+            p.line("b", [(x, y), (x + b, y - b * 0.3)], 0.0006, both=True)
+            p.line("b", [(x, y), (x, y - b * 1.4)], 0.0006, both=True)
+    return p
+
+
+def engrave_xuanyuan():
+    p = Plate()
+    p.line("r", [(0.0225, 0.115), (0.0225, 0.700)], 0.0010, both=True)
+    # Sun, moon and stars, then the four characters, then cloud scrolls down to the guard.
+    p.disc("rb", 0, 0.165, 0.0095)
+    for i in range(12):
+        a = i * math.pi / 6
+        ca, sa = math.cos(a), math.sin(a)
+        p.shape("r", [(ca * 0.0115 - sa * 0.0022, 0.165 + sa * 0.0115 + ca * 0.0022), (ca * 0.0185, 0.165 + sa * 0.0185), (ca * 0.0115 + sa * 0.0022, 0.165 + sa * 0.0115 - ca * 0.0022)])
+    p.disc("rb", 0, 0.218, 0.0120)
+    p.disc("rb", 0.0055, 0.2145, 0.0105, fill=0)
+    dipper = ((-0.012, 0.252), (0.002, 0.258), (0.010, 0.270), (0.004, 0.282), (-0.009, 0.284), (-0.012, 0.298), (0.006, 0.304))
+    p.line("r", dipper, 0.0007)
+    for x, u in dipper:
+        p.disc("rb", x, u, 0.0024)
+    p.text("rb", "軒轅聖道", 0.348, 0.0540, 0.044)
+    for i in range(4):
+        u, sg = 0.556 + i * 0.036, 1 if i % 2 else -1
+        for turn in (0, 1):
+            pts = []
+            for j in range(40):
+                t = j / 39
+                a, q = 1.2 + 9.0 * t, 0.0105 * (1 - 0.88 * t)
+                x, y = 0.0075 + q * math.cos(a), 0.0085 + q * math.sin(a)
+                pts.append((sg * (x if turn else -x), u + (y if turn else -y)))
+            p.line("r", pts, 0.0013)
+    return p
+
+
+ENGRAVINGS = {"qingming": engrave_qingming, "chixiao": engrave_chixiao, "zidian": engrave_zidian, "shuanghua": engrave_shuanghua, "xuanyuan": engrave_xuanyuan}
 
 
 # ---------------------------------------------------------------- discs
@@ -252,6 +475,180 @@ def fbm(x, y, rng, octaves=6, freq=2.5):
     return out / total
 
 
+def make_corona():
+    """Fine streamers on the expanding front of a shock wave."""
+    x, y = grid(1024)
+    r, a = np.hypot(x, y), np.arctan2(y, x)
+    rng = np.random.default_rng(407)
+    u, v = np.cos(a), np.sin(a)
+    twist = fbm(x, y, rng, 6, 5) - 0.5
+    d = r - 0.76 + 0.085 * twist
+    hair = fbm(u + d * 0.20 * v, v - d * 0.20 * u, rng, 5, 46)          # fine along the ring, long across it
+    lick = fbm(u + 3, v, rng, 4, 9)
+    plasma = fbm(x + 0.45 * twist, y + 0.45 * twist, rng, 6, 15)
+    fire = np.clip((hair - 0.38) * 3.4, 0, 1) ** 2 * np.exp(-np.abs(d) / (0.030 + 0.16 * np.clip(lick - 0.30, 0, 1)))
+    thread = np.exp(-(d / 0.0055) ** 2) * (0.35 + 1.0 * plasma) + 0.40 * np.exp(-((d - (plasma - 0.5) * 0.10) / 0.005) ** 2)
+    save_gray("corona.png", (0.85 * thread + 0.95 * fire + 0.13 * np.exp(-np.abs(d) * 17) * plasma) * np.clip((1 - r) * 10, 0, 1))
+
+
+SUN = np.array([0.26, 1.0, 0.055])     # direction of the low sun in the landscape: x right, y into the picture, z up
+LAND_TAN, LAND_PITCH = 0.80, 0.030     # the camera of array_models.land_job
+
+
+class Noise3:
+    """Smooth lattice noise in three dimensions, about -1..1."""
+
+    def __init__(self, seed, n=64):
+        self.n, self.v = n, np.random.RandomState(seed).uniform(-1, 1, (n, n, n)).astype(np.float32)
+
+    def __call__(self, x, y, z):
+        q = []
+        for c in (x, y, z):
+            f = np.floor(c)
+            t = (c - f).astype(np.float32)
+            a = f.astype(np.int64) % self.n
+            q.append((a, (a + 1) % self.n, t * t * (3 - 2 * t)))
+        (x0, x1, fx), (y0, y1, fy), (z0, z1, fz) = q
+        v = self.v
+        a = (v[x0, y0, z0] * (1 - fx) + v[x1, y0, z0] * fx) * (1 - fy) + (v[x0, y1, z0] * (1 - fx) + v[x1, y1, z0] * fx) * fy
+        b = (v[x0, y0, z1] * (1 - fx) + v[x1, y0, z1] * fx) * (1 - fy) + (v[x0, y1, z1] * (1 - fx) + v[x1, y1, z1] * fx) * fy
+        return a * (1 - fz) + b * fz
+
+    def fbm(self, x, y, z, octaves):
+        out, amp, total = 0.0, 1.0, 0.0
+        for k in range(octaves):
+            out, total = out + amp * self(x + 17.3 * k, y - 9.1 * k, z + 4.7 * k), total + amp
+            x, y, z, amp = x * 2.07, y * 2.07, z * 2.07, amp * 0.52
+        return out / total
+
+
+def view_rays(w, h, rows):
+    """Unit view directions of the landscape camera for some picture rows."""
+    x = ((np.arange(w) + 0.5) / w * 2 - 1)[None, :] * LAND_TAN
+    y = -((rows + 0.5) / h * 2 - 1)[:, None] * LAND_TAN * h / w
+    c, s = math.cos(LAND_PITCH), math.sin(LAND_PITCH)
+    d = np.stack(np.broadcast_arrays(x, c + s * y, c * y - s), -1).astype(np.float32)
+    return d / np.linalg.norm(d, axis=-1, keepdims=True)
+
+
+def air_light(d):
+    """Colour of the haze in a direction: gold around the sun, slate blue away from it."""
+    sun = SUN / np.linalg.norm(SUN)
+    near = np.clip(d @ sun, 0, 1)[..., None]
+    low = np.exp(-np.clip(d[..., 2:3], 0, None) * 6.5)
+    return (np.array([0.008, 0.020, 0.048]) + low * np.array([0.010, 0.022, 0.044])
+            + low * near ** 9 * np.array([0.19, 0.066, 0.018]) + near ** 70 * np.array([0.52, 0.22, 0.060]) + near ** 1200 * np.array([1.6, 1.0, 0.45]))
+
+
+def mist_sea(d, n, level=-1.0):
+    """Billowing top of the mist in the valley, seen along the directions d. The low sun picks out the crests."""
+    t = np.clip(level / np.minimum(d[..., 2], -1e-3), 0, 70)
+    x, y = d[..., 0] * t, d[..., 1] * t
+
+    def height(x, y):
+        a = n.fbm(x * 0.35, y * 0.35, 0 * x, 3)
+        return a + 0.55 * np.abs(n.fbm(x * 1.1 + a, y * 0.9, 0 * x + 4, 5)) ** 0.8
+
+    h = height(x, y)
+    sun = SUN / np.linalg.norm(SUN)
+    face = np.clip((h - height(x + sun[0] * 0.30, y + sun[1] * 0.30)) * 2.2 + 0.25, 0, 1.6)
+    near = np.clip(d @ sun, 0, 1)[..., None]
+    fade = np.exp(-t / 26.0)[..., None]
+    air = air_light(d)
+    c = (0.35 + 0.9 * np.clip(h, -0.4, 1))[..., None] * np.array([0.013, 0.027, 0.054]) + face[..., None] * (0.05 + near ** 6) * np.array([0.150, 0.062, 0.026])
+    return c * fade + air * (1 - fade)
+
+
+def sky_rows(job):
+    """March through a layer of cloud above the valley. It is lit from below the edge by the low sun."""
+    w, h, rows = job
+    d = view_rays(w, h, rows)
+    out = air_light(d)
+    n = Noise3(12)
+    sun = SUN / np.linalg.norm(SUN)
+    up = np.maximum(d[..., 2], 1e-4)
+    z0, z1, steps = 1.5, 3.1, 34
+    trans = np.ones(d.shape[:2] + (1,), np.float32)
+    lit = np.zeros_like(out)
+
+    def density(p, octaves):
+        a, b = p[..., 0] * 0.30, p[..., 1] * 0.20
+        z = (p[..., 2] - z0) / (z1 - z0)
+        big = n.fbm(a * 0.55 + 3, b * 0.55, z * 0.3, 3)
+        v = n.fbm(a * 1.5 + 1.3 * big, b * 1.5, p[..., 2] * 0.9, octaves) + 0.55 * big
+        return np.clip(v * 2.4 + 0.10, 0, 1.3) * np.clip(z * 5, 0, 1) * np.clip((1 - z) * 2.2, 0, 1)
+
+    for i in range(steps):
+        t = (z0 + (z1 - z0) * (i + 0.5) / steps) / up
+        p = d * np.minimum(t, 90.0)[..., None]
+        rho = density(p, 6)
+        # Two samples towards the sun stand in for the shadow that the cloud casts on itself.
+        shade = density(p + sun * 0.35, 3) + 1.3 * density(p + sun * 1.1, 3)
+        step = (z1 - z0) / steps * np.minimum(1 / up, 9.0)
+        a = (1 - np.exp(-2.4 * rho * step))[..., None]
+        near = np.clip(d @ sun, 0, 1)[..., None]
+        z = ((p[..., 2] - z0) / (z1 - z0))[..., None]
+        glow = np.exp(-1.7 * shade)[..., None] * (0.03 + 0.42 * near ** 8 + 1.1 * near ** 40)
+        c = glow * np.array([0.82, 0.25, 0.060]) + (0.30 + 0.70 * z) * np.array([0.008, 0.019, 0.042]) + np.exp(-shade)[..., None] * np.array([0.012, 0.016, 0.030])
+        far = np.exp(-np.minimum(t, 90.0) / 17.0)[..., None]
+        lit += trans * a * (c * far + out * (1 - far))
+        trans *= 1 - a
+    return np.where(d[..., 2:3] > 1e-3, lit + trans * out, out)
+
+
+def make_valley(folder, w=1920, h=960):
+    """valley.png: sky and distant range. cliffs.png: the near spires, which move faster."""
+    with ProcessPoolExecutor(max_workers=min(32, os.cpu_count() or 4)) as ex:
+        rows = np.array_split(np.arange(h), 64)
+        picture = np.concatenate(list(ex.map(sky_rows, [(w, h, r) for r in rows])))
+    d = view_rays(w, h, np.arange(h))
+    air = air_light(d)
+    n = Noise3(40)
+    sea = mist_sea(d, n)
+
+    def load(layer, what):
+        return np.load(os.path.join(folder, f"land_{layer}_{what}.npy"))
+
+    def hazed(layer, haze, top, thick):
+        """Rock behind haze and behind the mist that fills the valley floor."""
+        lit, place = load(layer, "lit"), load(layer, "place")
+        cover = np.clip(lit[..., 3:], 0, 1)
+        rock = 0.85 * lit[..., :3] / np.maximum(cover, 1e-3)
+        pos = place[..., :3] / np.maximum(np.clip(place[..., 3:], 0, 1), 1e-3) - [100, 0, 100]
+        x, y, z = np.moveaxis(pos, -1, 0)
+        dist = np.linalg.norm(pos, axis=-1)
+        k = 3.0 if layer == "far" else 1.0
+        level = top + 0.16 * k ** 0.5 * n.fbm(x / k * 0.9, y / k * 0.9, z / k * 2.5, 5)
+        fall = 0.115 * k ** 0.5
+        drop = np.minimum(z, -1e-3)
+        tau = thick * dist / -drop * fall * (np.exp(np.clip((level - drop) / fall, -30, 6)) - np.exp(level / fall))
+        tau = tau * np.exp(-np.clip(z, 0, None) / fall)
+        far = 1 - np.exp(-dist / haze)
+        mist = 1 - np.exp(-np.clip(tau, 0, 40))
+        rgb = rock * (1 - far)[..., None] + air * far[..., None]
+        rgb = rgb * (1 - mist)[..., None] + sea * mist[..., None]
+        return rgb, cover, mist
+
+    rgb, cover, _ = hazed("far", 30.0, -1.05, 0.55)
+    picture = picture * (1 - cover) + rgb * cover
+    # Below the far range there is only mist.
+    y = np.arange(h)[:, None]
+    base = np.argmax(cover[::-1, :, 0] > 0.5, axis=0)[None, :]
+    floor = np.clip((y - (h - base - 40)) / 40.0, 0, 1)[..., None]
+    picture = picture * (1 - floor) + sea * floor
+
+    def store(name, rgb, alpha=None):
+        v = sword_model.tonemap(rgb * 1.25)
+        v = v if alpha is None else np.dstack([v, alpha])
+        Image.fromarray((np.clip(v, 0, 1) * 255 + 0.5).astype(np.uint8)).save(os.path.join(EFFECTS_DIR, name), optimize=True)
+
+    store("valley.png", picture)
+    rgb, cover, mist = hazed("near", 34.0, -0.95, 0.70)
+    # The mist at the foot of the near spires thins out, so the layer has no lower edge.
+    alpha = cover[..., 0] * (1 - 0.92 * sword_model.sstep(0.55, 1.0, mist))
+    store("cliffs.png", rgb, alpha)
+
+
 def make_light():
     """Glow shapes: spark, core flare, light rays, swirling mist, sword streak, shock ring."""
     x, y = grid(96)
@@ -309,14 +706,137 @@ def save_solid(name, lum, alpha):
     Image.fromarray((im * 255 + 0.5).astype(np.uint8), "LA").save(os.path.join(EFFECTS_DIR, name), optimize=True)
 
 
-def torus(r, centre, half, a, light=-2.2):
-    """Shading of a ring with a round cross-section, lit from the upper left."""
-    q = np.clip((r - centre) / half, -1, 1)
-    nz = np.sqrt(1 - q * q)
-    side = q * np.cos(a - light)
-    diff = np.clip(0.55 * side + 0.75 * nz, 0, 1)
-    spec = np.exp(-((side - 0.55) / 0.16) ** 2) + 0.35 * np.exp(-((side + 0.75) / 0.12) ** 2)
-    return diff, spec, np.clip((half - np.abs(r - centre)) * r.shape[0] * DISC_FILL / 2 + 0.5, 0, 1)
+def rounded(mask, radius, crop=1):
+    """Heights 0..1 of a shape with a round edge."""
+    return np.sqrt(np.clip(1 - (1 - sword_model.inner_distance(mask, radius) / radius) ** 2, 0, 1))
+
+
+def rim_height(n=1536):
+    """Height map of the rim in the opening of the wheel: beads, a band of meanders with eight bosses, a twisted lip."""
+    x, y = grid(n)
+    r, a = np.hypot(x, y) / DISC_FILL, np.arctan2(y, x)
+    h = np.full_like(r, -1.0)
+
+    def torus_part(centre, half, high, low=0.0):
+        q = (r - centre) / half
+        return np.where(np.abs(q) < 1, low + high * np.sqrt(np.clip(1 - q * q, 0, 1)), -1.0)
+
+    h = np.maximum(h, np.where((r > 0.780) & (r < 0.992), 0.004, -1.0))
+    h = np.maximum(h, torus_part(0.798, 0.018, 0.022) * (1 + 0.16 * np.cos(110 * a + 70 * (r - 0.798) / 0.018 * 0.03)))
+    band = np.clip(1 - np.abs((r - 0.876) / 0.060) ** 8, 0, 1)
+    h = np.maximum(h, np.where(band > 0, 0.016 * band ** 0.4, -1.0))
+    for c in (0.823, 0.929):
+        h = np.maximum(h, torus_part(c, 0.0075, 0.012, 0.012))
+    # Beads on the outer edge.
+    count = 132
+    t = (a / (2 * math.pi) * count) % 1.0 - 0.5
+    d = np.hypot(t * 2 * math.pi / count * 0.962, r - 0.962)
+    h = np.maximum(h, np.where(d < 0.0205, np.sqrt(np.clip(0.0205 ** 2 - d * d, 0, None)) * 1.15, -1.0))
+    h = np.maximum(h, torus_part(0.986, 0.006, 0.010))
+    # Relief on the band.
+    d = Disc(n)
+    d.n, d.unit = n, n / 2 * DISC_FILL
+    d.im = Image.new("L", (n, n), 0)
+    d.d = ImageDraw.Draw(d.im)
+    key = ((0.00, 0.0), (0.00, 1.0), (0.88, 1.0), (0.88, 0.22), (0.26, 0.22), (0.26, 0.72), (0.60, 0.72), (0.60, 0.48))
+    cells, sweep = 5, 45.0
+    for boss in range(8):
+        for i in range(cells):
+            a0 = boss * sweep + 7.0 + i * (sweep - 14.0) / cells
+            wide = (sweep - 14.0) / cells * 0.86
+            pts = [d.pt(0.841 + 0.070 * v, a0 + wide * u) for u, v in key]
+            d.d.line(pts, fill=255, width=d.w(0.0085), joint="curve")
+        d.dot(0.876, boss * sweep, 0.043)
+    relief = rounded(np.asarray(d.im) > 127, 4) * 0.011
+    h = np.where(relief > 0, np.maximum(h, 0.015 + relief), h)
+    for boss in range(8):           # each boss is a small shield with a dome
+        b = math.radians(boss * sweep - 90)
+        q = np.hypot(x / DISC_FILL - math.cos(b) * 0.876, y / DISC_FILL - math.sin(b) * 0.876)
+        h = np.where(q < 0.043, 0.024, h)
+        for c, half in ((0.0375, 0.0055), (0.0255, 0.0035)):
+            h = np.where(np.abs(q - c) < half, 0.024 + np.sqrt(np.clip(half ** 2 - (q - c) ** 2, 0, None)) * 1.5, h)
+        h = np.where(q < 0.019, 0.024 + np.sqrt(np.clip(0.019 ** 2 - q * q, 0, None)), h)
+    return h.astype(np.float32)
+
+
+def ring_height(n=1536):
+    """Height map of the ring over the guards: a twisted gold rope."""
+    x, y = grid(n)
+    r, a = np.hypot(x, y) / DISC_FILL, np.arctan2(y, x)
+    q = (r - 0.965) / 0.0215
+    strands = 0.5 + 0.5 * np.cos(216 * a + 2.6 * q)
+    return np.where(np.abs(q) < 1, 0.0215 * np.sqrt(np.clip(1 - q * q, 0, 1)) * (0.62 + 0.38 * strands ** 0.6), -1.0).astype(np.float32)
+
+
+BAND_W, BAND_ROWS = 2048, (112, 48)     # the wide and the narrow face of an armillary ring. BandSplit in FlyingSwordTrail.cs.
+
+
+def band_height():
+    """Height map of the armillary rings, laid flat. One copy covers half a ring."""
+    w, h = BAND_W, sum(BAND_ROWS)
+    k = 2
+    im = Image.new("L", (w * k, h * k), 0)
+    d = ImageDraw.Draw(im)
+    a, b = BAND_ROWS[0] * k, h * k
+    for y0, y1 in ((1, 9), (a - 9, a - 1), (a + 1, a + 7), (b - 7, b - 1)):
+        d.rectangle((0, y0 * 1, w * k, y1 * 1), fill=255)
+    for y in (30, a - 30):
+        d.rectangle((0, y - 2, w * k, y + 2), fill=255)
+    for i in range(180):            # degrees on the edges of the wide face and along the narrow one
+        x = (i + 0.5) * w * k / 180
+        long_ = i % 5 == 0
+        d.rectangle((x - 3, 12, x + 3, 27 if long_ else 20), fill=255)
+        d.rectangle((x - 3, a - (27 if long_ else 20), x + 3, a - 12), fill=255)
+        if i % 3 == 0:
+            q = 9 if i % 15 else 20
+            y = (a + b) / 2
+            d.polygon([(x - q, y), (x, y - q), (x + q, y), (x, y + q)], fill=255)
+    font = sword_model.cjk_font(66)
+    chars = "天乾地坤子丑寅卯辰巳午未申酉戌亥日月星辰風雷水火"
+    for i, ch in enumerate(chars if font else ""):
+        d.text(((i + 0.5) * w * k / len(chars), a / 2), ch, font=font, fill=255, anchor="mm")
+        x = i * w * k / len(chars)
+        d.ellipse((x - 8, a / 2 - 8, x + 8, a / 2 + 8), fill=255)
+    m = np.asarray(im) > 127
+    relief = rounded(m, 6)
+    relief = relief.reshape(h, k, w, k).mean((1, 3))
+    return (0.05 + 0.055 * relief).astype(np.float32)
+
+
+def solid_from_model(folder, name, view, middle=0.40):
+    """Gray version of a cast plate for ArrayAssets.Solid: about 0.4 shows the pure colour, 1 is white."""
+    a = np.load(os.path.join(folder, name + ".npy"))
+    alpha = np.clip(a[..., 3], 0, 1)
+    lum = a[..., :3].mean(-1) / np.maximum(alpha, 1e-3)
+    lum = lum / np.median(lum[alpha > 0.9]) * middle
+    lum = lum / (1 + np.clip(lum - 0.55, 0, None))      # keep the texture of the highlights
+    im = Image.fromarray((np.dstack([np.clip(lum, 0, 1) * alpha, alpha]) * 255 + 0.5).astype(np.uint8), "LA")
+    if im.size != view:
+        im = im.resize(view, LANCZOS)
+    v = np.asarray(im, np.float32) / 255
+    return v[..., 0] / np.maximum(v[..., 1], 1e-3), v[..., 1]
+
+
+def make_cast(folder):
+    """Rims of the wheel, bands of the armillary sphere, plates of its crystal."""
+    save_solid("dageng_rim.png", *solid_from_model(folder, "plate_rim", (1024, 1024), 0.34))
+    lum, alpha = solid_from_model(folder, "plate_ring", (1024, 1024), 0.46)
+    x, y = grid(1024)
+    r = np.hypot(x, y) / DISC_FILL
+    groove = np.clip((0.0300 - np.abs(r - 0.965)) * 1024 * DISC_FILL / 2, 0, 1) * 0.8       # a dark line on each side
+    save_solid("dageng_ring.png", lum * alpha + 0.02 * (1 - alpha), np.maximum(alpha, groove))
+    save_solid("armillary.png", *solid_from_model(folder, "plate_band", (BAND_W, sum(BAND_ROWS)), 0.58))
+    sheet = Image.new("RGBA", (256 * FACETS, 256))
+    for i in range(FACETS):
+        a = np.load(os.path.join(folder, f"facet_{i}.npy"))
+        alpha = np.clip(a[..., 3:], 0, 1)
+        rgb = sword_model.tonemap(a[..., :3] / np.maximum(alpha, 1e-3) * 1.1)
+        # Thin in the middle, so the light of the core shines through.
+        lum = rgb.max(-1, keepdims=True)
+        im = np.dstack([rgb, alpha * np.clip(0.70 + 0.60 * lum, 0, 1)])
+        im = Image.fromarray((im * 255 + 0.5).astype(np.uint8), "RGBA")
+        sheet.paste(im.convert("RGBa").resize((256, 256), LANCZOS).convert("RGBA"), (i * 256, 0))
+    sheet.save(os.path.join(EFFECTS_DIR, "crystal.png"), optimize=True)
 
 
 def make_wheel():
@@ -337,20 +857,6 @@ def make_wheel():
     n = 1024
     x, y = grid(n)
     r, a = np.hypot(x, y) / DISC_FILL, np.arctan2(y, x)
-
-    # Jade rim around the opening: a thick turned ring between two thin ones.
-    lum, alpha = np.zeros_like(r), np.zeros_like(r)
-    for centre, half, base in ((0.875, 0.070, 0.34), (0.965, 0.026, 0.42), (0.797, 0.016, 0.55)):
-        diff, spec, cov = torus(r, centre, half, a)
-        lum = np.where(cov > 0, base * diff + 0.62 * spec, lum)
-        alpha = np.maximum(alpha, cov)
-    lum += 0.35 * np.exp(-((r - 0.842) / 0.0035) ** 2) + 0.30 * np.exp(-((r - 0.905) / 0.003) ** 2)
-    save_solid("dageng_rim.png", lum, alpha)
-
-    # Gold ring over the guards, with a dark groove on each side.
-    diff, spec, cov = torus(r, 0.965, 0.0155, a)
-    groove = np.clip((0.027 - np.abs(r - 0.965)) * n * DISC_FILL / 2, 0, 1) * 0.8
-    save_solid("dageng_ring.png", cov * (0.42 + 0.22 * diff + 0.45 * spec) + (1 - cov) * 0.02, np.maximum(cov, groove))
 
     # Seven vajra spikes of golden fire joined by a burning rune ring.
     rng = np.random.RandomState(12)
@@ -500,36 +1006,50 @@ def make_petals():
     sheet.save(os.path.join(EFFECTS_DIR, "petals.png"), optimize=True)
 
 
+def render_models(folder):
+    """Bake every model with Blender. Several instances share the processor, one job each."""
+    blender = os.environ.get("BLENDER") or shutil.which("blender")
+    if not blender:
+        raise SystemExit("Blender 4.5 or later is needed for the models. Put it on the PATH or set BLENDER.")
+    for style, draw in ENGRAVINGS.items():
+        draw().save(folder, "engrave_" + style)
+    for name, height in (("rim", rim_height), ("ring", ring_height), ("band", band_height)):
+        np.save(os.path.join(folder, name + "_height.npy"), height())
+    jobs = [f"land:{layer}:{what}" for layer in ("far", "near") for what in ("lit", "place")]
+    jobs += [f"giant:{s}:{i}" for s in ("shuanghua", "qingming", "chixiao", "zidian", "xuanyuan") for i in range(GIANT_FRAMES)]
+    jobs += [f"plate:{n}" for n in ("rim", "ring", "band")] + [f"facet:{i}" for i in range(FACETS)]
+    jobs += [f"sword:{s}:{i}" for s in sword_model.STYLES for i in range(ROLL_FRAMES)]
+    script = os.path.join(BASE_DIR, "src", "array_models.py")
+    count = max(1, (os.cpu_count() or 4) // 16)
+    env = dict(os.environ, ARRAY_THREADS=str(max(1, (os.cpu_count() or 4) // count)))
+
+    def run(job):
+        done = subprocess.run([blender, "-b", "--factory-startup", "--python-exit-code", "3", "--python", script, "--", folder, job],
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if done.returncode or not os.path.exists(os.path.join(folder, job.replace(":", "_") + ".npy")):
+            raise RuntimeError(job + "\n" + done.stdout[-3000:])
+        print("  " + job, flush=True)
+
+    with ThreadPoolExecutor(max_workers=count) as ex:
+        list(ex.map(run, jobs))
+
+
 def main():
     os.makedirs(EFFECTS_DIR, exist_ok=True)
     print("Baking array discs, spark and petals...")
     make_discs()
     make_light()
+    make_corona()
     make_wheel()
     make_bolts()
     make_petals()
-
-    print(f"Rendering {len(sword_model.STYLES)} x {ROLL_FRAMES} sword views...")
-    jobs = [(s, i) for s in sword_model.STYLES for i in range(ROLL_FRAMES)]
-    with ProcessPoolExecutor(max_workers=min(16, os.cpu_count() or 4)) as ex:
-        views = list(ex.map(render_roll, jobs))
-
-    w = views[0].width
-    preview = Image.new("RGBA", (5 * (w * 3 + 24) + 24, FRAME_H + 40), (12, 16, 24, 255))
-    for si, style in enumerate(sword_model.STYLES):
-        row = views[si * ROLL_FRAMES:(si + 1) * ROLL_FRAMES]
-        sheet = Image.new("RGBA", (w * ROLL_FRAMES, sum(LEVELS)))
-        y = 0
-        for h in LEVELS:
-            lw = w * h // FRAME_H
-            for i, im in enumerate(row):
-                small = im if h == FRAME_H else im.convert("RGBa").resize((lw, h), LANCZOS).convert("RGBA")
-                sheet.paste(small, (i * lw, y))
-            y += h
-        sheet.save(os.path.join(CURSORS_ROOT, style, "array_swords.png"), optimize=True)
-        for j, i in enumerate((0, 4, 7)):
-            preview.alpha_composite(row[i], (24 + si * (w * 3 + 24) + j * w, 20))
-    preview.save(os.path.join(PREVIEW_DIR, "array_swords_preview.png"), optimize=True)
+    print("Rendering the models...")
+    with tempfile.TemporaryDirectory() as folder:
+        render_models(folder)
+        make_cast(folder)
+        make_valley(folder)
+        make_giants(folder)
+        make_swords(folder)
     print("Array assets ready.")
 
 

@@ -38,7 +38,8 @@ namespace FlyingSwordTrail
     {
         BaguaTiangang = 0, // 八卦天罡剑阵 (Current equipped sword, 28 swords + Bagua & Taiji)
         FiveElements = 1,  // 五行圣剑大阵 (All 5 legendary swords together + Pentagram!)
-        HeavenCrown = 2    // 万剑降临 · 剑域天幕 (30 giant swords in majestic celestial crown!)
+        HeavenCrown = 2,   // 大庚剑阵
+        MyriadSwords = 3   // 万剑归宗: valley flight, triple wheels and the assault on a crystal in an armillary sphere
     }
 
     public class SwordTheme
@@ -471,10 +472,13 @@ namespace FlyingSwordTrail
     /// </summary>
     public class ArrayAssets
     {
-        // Must match ROLL_FRAMES, LEVELS, HALF_WIDTH, PETAL_FRAMES, BOLT_ROWS and DISC_FILL in generate_array_assets.py.
+        // Must match ROLL_FRAMES, LEVELS, HALF_WIDTH, GIANT_FRAMES, PETAL_FRAMES, BOLT_ROWS, FACETS, BAND_ROWS and DISC_FILL in generate_array_assets.py.
         public const int RollFrames = 16;
         private static readonly int[] SwordLevels = { 720, 540, 400, 300, 220, 160 }; // heights of the size copies of a sword
         public const double SwordHalfWidth = 0.105; // in sword lengths
+        public const int GiantFrames = 9;       // views of the giant sword, rolled from 0 to 90 degrees
+        public const int Facets = 4;            // cuts of the crystal plates, side by side
+        public const double BandSplit = 0.7;    // the wide face of an armillary ring takes this part of the texture height
         public const int PetalFrames = 8;
         public const int BoltRows = 8;
         public const double DiscFill = 0.94;
@@ -484,6 +488,7 @@ namespace FlyingSwordTrail
         private readonly Dictionary<string, BitmapSource[]> _swords = new Dictionary<string, BitmapSource[]>();
         private readonly Dictionary<string, BitmapSource[]> _tiles = new Dictionary<string, BitmapSource[]>();
         private readonly Dictionary<string, BitmapSource> _tinted = new Dictionary<string, BitmapSource>();
+        private readonly Dictionary<string, Point[]> _slots = new Dictionary<string, Point[]>();
 
         public ArrayAssets(string baseDir) { _baseDir = baseDir; }
 
@@ -492,7 +497,20 @@ namespace FlyingSwordTrail
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Color gold = SwordArrayEffect.GoldFor(formation, theme), prim = theme.RunePrimary;
-                bool lotus = formation == ArrayFormation.HeavenCrown;
+                bool lotus = SwordArrayEffect.IsDaGeng(formation);
+                if (formation == ArrayFormation.MyriadSwords)
+                {
+                    Picture("valley");
+                    Picture("cliffs");
+                    Picture("crystal");
+                    Solid("armillary", gold);
+                    Tinted("corona", prim, SwordArrayEffect.White);
+                    Tinted("corona", gold, SwordArrayEffect.White);
+                    GiantSlots(theme.Key);
+                    Sword(SwordArrayEffect.PartnerKey(theme), 0.0);
+                    Tinted("giant_" + theme.Key + "_halo", prim, SwordArrayEffect.White);
+                    Tinted("giant_" + theme.Key + "_halo", gold, SwordArrayEffect.White);
+                }
                 GroundDisc(formation, true, theme);
                 if (!lotus) GroundDisc(formation, false, theme);
                 SwordArrayEffect.Clouds(this, theme);
@@ -535,7 +553,7 @@ namespace FlyingSwordTrail
 
         public BitmapSource GroundDisc(ArrayFormation formation, bool outer, SwordTheme theme)
         {
-            string name = formation == ArrayFormation.HeavenCrown ? "dageng" : (formation == ArrayFormation.FiveElements ? "five" : "bagua");
+            string name = SwordArrayEffect.IsDaGeng(formation) ? "dageng" : (formation == ArrayFormation.FiveElements ? "five" : "bagua");
             if (!outer) return Tinted(name + "_inner", theme.RunePrimary, SwordArrayEffect.White);
             return GoldDisc(name + "_outer", formation, theme);
         }
@@ -543,7 +561,7 @@ namespace FlyingSwordTrail
         /// <summary>The small disc in front of the hilts.</summary>
         public BitmapSource Seal(ArrayFormation formation, SwordTheme theme)
         {
-            return GoldDisc(formation == ArrayFormation.BaguaTiangang ? "taiji" : formation == ArrayFormation.HeavenCrown ? "dageng_wheel" : "dageng_inner", formation, theme);
+            return GoldDisc(formation == ArrayFormation.BaguaTiangang ? "taiji" : SwordArrayEffect.IsDaGeng(formation) ? "dageng_wheel" : "dageng_inner", formation, theme);
         }
 
         private BitmapSource GoldDisc(string name, ArrayFormation formation, SwordTheme theme)
@@ -580,6 +598,73 @@ namespace FlyingSwordTrail
             }
         }
 
+        /// <summary>Views of the giant sword from its face to its edge. Null if missing.</summary>
+        public BitmapSource[] Giant(string key) { return Cut("giant_" + key, delegate { return Load(Path.Combine("effects", "giant_" + key + ".png")); }, GiantFrames, 1); }
+
+        public BitmapSource Picture(string id)
+        {
+            lock (_sync)
+            {
+                BitmapSource result;
+                if (_tinted.TryGetValue(id, out result)) return result;
+                result = Load(Path.Combine("effects", id + ".png"));
+                _tinted[id] = result;
+                return result;
+            }
+        }
+
+        /// <summary>
+        /// Places of the small swords that together form the giant sword, read from its outline.
+        /// X is in sword image widths from the middle, Y in image heights from the pommel end (0) to the tip end (1).
+        /// </summary>
+        public Point[] GiantSlots(string key)
+        {
+            BitmapSource[] views = Giant(key);
+            lock (_sync)
+            {
+                Point[] slots;
+                if (_slots.TryGetValue(key, out slots)) return slots;
+                List<Point> found = new List<Point>(360);
+                if (views != null)
+                {
+                    BitmapSource bgra = new FormatConvertedBitmap(views[0], PixelFormats.Bgra32, null, 0);
+                    int w = bgra.PixelWidth, h = bgra.PixelHeight;
+                    byte[] px = new byte[w * h * 4];
+                    bgra.CopyPixels(px, w * 4, 0);
+                    // Steps in image pixels. The columns are closer than the rows, because a sword is long and thin.
+                    double row = h * 0.034, col = h * 0.0135;
+                    for (double y = row * 0.6; y < h - row * 0.3; y += row)
+                    {
+                        // Outline of this row and of its neighbours, so that the thin tip keeps a sword.
+                        int left = w, right = -1;
+                        for (int k = -1; k <= 1; k++)
+                        {
+                            int line = Math.Max(0, Math.Min(h - 1, (int)(y + k * row * 0.3)));
+                            for (int x = 0; x < w; x++)
+                            {
+                                if (px[(line * w + x) * 4 + 3] < 128) continue;
+                                if (x < left) left = x;
+                                if (x > right) right = x;
+                            }
+                        }
+                        if (right < left) continue;
+                        int count = 1 + (int)((right - left) / col);
+                        for (int i = 0; i < count; i++)
+                        {
+                            double x = count == 1 ? (left + right) * 0.5 : left + (right - left) * (double)i / (count - 1);
+                            // Every other column sits half a row lower, so the swords overlap like scales.
+                            double down = (i % 2) * row * 0.45;
+                            // The sword image has its tip at the top.
+                            found.Add(new Point((x - w * 0.5) / w, 1.0 - (y - down) / h));
+                        }
+                    }
+                }
+                slots = found.ToArray();
+                _slots[key] = slots;
+                return slots;
+            }
+        }
+
         /// <summary>Shaded solid in one colour: gray runs from black over the colour to white. Null if missing.</summary>
         public BitmapSource Solid(string name, Color color)
         {
@@ -609,9 +694,9 @@ namespace FlyingSwordTrail
             }
         }
 
-        public BitmapSource[] Petals() { return Cut("petals", Load(Path.Combine("effects", "petals.png")), PetalFrames, 1); }
+        public BitmapSource[] Petals() { return Cut("petals", delegate { return Load(Path.Combine("effects", "petals.png")); }, PetalFrames, 1); }
 
-        public BitmapSource[] Bolts(Color glow) { return Cut("bolts" + glow, Tinted("bolts", glow, SwordArrayEffect.White), 1, BoltRows); }
+        public BitmapSource[] Bolts(Color glow) { return Cut("bolts" + glow, delegate { return Tinted("bolts", glow, SwordArrayEffect.White); }, 1, BoltRows); }
 
         /// <summary>Grayscale mask coloured from glow (dim) to core (bright). Null if missing.
         /// Alpha is lower than the colour, so overlapping lights add up instead of covering each other.</summary>
@@ -646,12 +731,13 @@ namespace FlyingSwordTrail
             }
         }
 
-        private BitmapSource[] Cut(string id, BitmapSource src, int cols, int rows)
+        private BitmapSource[] Cut(string id, Func<BitmapSource> load, int cols, int rows)
         {
             lock (_sync)
             {
                 BitmapSource[] tiles;
                 if (_tiles.TryGetValue(id, out tiles)) return tiles;
+                BitmapSource src = load();
                 if (src != null)
                 {
                     int w = src.PixelWidth / cols, h = src.PixelHeight / rows;
@@ -841,10 +927,10 @@ namespace FlyingSwordTrail
     ///   1. BaguaTiangang (八卦天罡剑阵): 8 gate swords, 12 circling swords, 8 swords around the taiji, 32 far swords.
     ///   2. FiveElements (五行圣剑大阵): one trio per element on a pentagram, 10 circling swords, 25 far swords.
     ///   3. HeavenCrown (大庚剑阵): 72 swords stream in and close into a wheel, loose swords around it.
-    /// Four acts: swords pour out of a vortex, lock into place, wind up, then fly past the viewer.
+    ///   4. MyriadSwords (万剑归宗): three wheels, a pursuit and a converging strike.
     /// World axes: x right, y down, z towards the viewer. Units are DIPs before FitScale.
     /// </summary>
-    public class SwordArrayEffect
+    public partial class SwordArrayEffect
     {
         private class SwordDef
         {
@@ -855,6 +941,12 @@ namespace FlyingSwordTrail
             public bool Streams;          // flies in with a stream of swords and through the centre
             public bool Wheel;            // part of the closed 72-sword wheel
             public double StreamAngle, StreamShift; // where the stream comes from, and this sword's place across it
+            // 万剑归宗 only.
+            public bool Outer;            // part of the second or third wheel
+            public double BreakAt, Travel, Arch; // leaves the wheel for the vortex
+            public bool Cached;           // Home holds the pose at BreakAt
+            public Pose Home;
+            public double HomeLen;
         }
 
         private struct Pose
@@ -868,7 +960,8 @@ namespace FlyingSwordTrail
         {
             public SwordDef Def;
             public Pose P;                // in view space
-            public double Depth, TipX, TipY, HiltX, HiltY, Scale;
+            public double Depth, TipX, TipY, HiltX, HiltY, Scale, Len;
+            public int Order;             // 万剑归宗 only: draw group
         }
 
         private class Mote { public double Angle, Speed, Phase, Slope, Size; public bool Gold; }
@@ -930,7 +1023,7 @@ namespace FlyingSwordTrail
 
         public static Color GoldFor(ArrayFormation formation, SwordTheme theme)
         {
-            return formation == ArrayFormation.HeavenCrown ? Color.FromRgb(255, 196, 64) : theme.RuneSecondary;
+            return IsDaGeng(formation) ? Color.FromRgb(255, 196, 64) : theme.RuneSecondary;
         }
 
         public void Trigger(double cx, double cy, double now, ArrayFormation formation, SwordTheme theme, Dictionary<string, SwordTheme> allThemes, List<MonitorInfoData> monitors)
@@ -965,7 +1058,7 @@ namespace FlyingSwordTrail
             CenterY = cy;
             Formation = formation;
             Theme = theme;
-            bool lotus = formation == ArrayFormation.HeavenCrown;
+            bool lotus = IsDaGeng(formation);
             Duration = lotus ? 7.15 : 5.3;
             _lock = lotus ? 2.35 : 1.45;
             _launch = lotus ? 5.95 : 3.95;
@@ -1057,6 +1150,8 @@ namespace FlyingSwordTrail
                 p.FlipSpeed = 0.35 + _rng.NextDouble() * 0.6;
                 _petals.Add(p);
             }
+
+            if (formation == ArrayFormation.MyriadSwords) SetupMyriad(targetMon, allThemes);
         }
 
         /// <summary>offset is a fraction of a turn for single swords, and of a step for full rings.</summary>
@@ -1119,6 +1214,11 @@ namespace FlyingSwordTrail
                 return;
             }
             _pixelScale = pixelScale > 1.0 ? pixelScale : 1.0;
+            if (Formation == ArrayFormation.MyriadSwords)
+            {
+                DrawMyriad(layers, originX, originY, scaleX, scaleY, width, height, age, assets);
+                return;
+            }
 
             double windUp = Clamp((age - (_launch - WindUp)) / WindUp, 0.0, 1.0);
             double sinceLaunch = age - _launch;
@@ -1272,6 +1372,7 @@ namespace FlyingSwordTrail
                 Drawn s = new Drawn();
                 s.Def = _defs[i];
                 if (!GetPose(s.Def, age, out s.P) || s.P.Hz > NearLimit) continue;
+                s.Len = s.Def.Len;
                 double tz = Math.Min(NearLimit, s.P.Hz + s.P.Az * s.Def.Len);
                 s.Depth = s.P.Hz + tz;
                 s.Scale = Project(s.P.Hx, s.P.Hy, s.P.Hz, out s.HiltX, out s.HiltY);
@@ -1518,7 +1619,7 @@ namespace FlyingSwordTrail
         private void AddSword(StripMesh mesh, Drawn s, double age)
         {
             const int Rows = 14;
-            double len = s.Def.Len;
+            double len = s.Len;
             // The views start 0.02 above the tip and end 0.03 below the pommel. d runs from the pommel towards the tip.
             double dMin = -0.03 * len, dMax = 1.02 * len;
             if (s.P.Az > 1e-4) dMax = Math.Min(dMax, (NearLimit - s.P.Hz) / s.P.Az);
@@ -1909,6 +2010,1073 @@ namespace FlyingSwordTrail
         }
 
         private static double Clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+    }
+
+    /// <summary>万剑归宗 follows the blades as they leave the wheel, surround the crystal in its armillary sphere and pierce it.</summary>
+    public partial class SwordArrayEffect
+    {
+        private const double Ring2At = 5.65, Ring3At = 6.85, GatherAt = 9.45, ForgeAt = 11.6;
+        private const double ChaseAt = 11.1, ConvergeAt = 16.05, ImpactAt = 17.12, BurstAt = 18.72;
+        public const double MyriadDuration = 21.0;
+        private const double GatherY = -60.0; // where the swords meet, in world units
+
+        private class Rise { public double Angle, Radius, Y, Birth, Life, Size; public bool Gold; }
+        private readonly List<Rise> _rises = new List<Rise>(420);
+        private double _monW = 1920.0, _monH = 1080.0; // physical px of the monitor the array is on
+
+        private double _screenW, _screenH, _targetX, _targetY, _radius;
+
+        public static string PartnerKey(SwordTheme theme) { return theme.Key == "xuanyuan" ? "qingming" : "xuanyuan"; }
+        public static bool IsDaGeng(ArrayFormation f) { return f == ArrayFormation.HeavenCrown || f == ArrayFormation.MyriadSwords; }
+
+        private void SetupMyriad(MonitorInfoData mon, Dictionary<string, SwordTheme> allThemes)
+        {
+            Duration = MyriadDuration;
+            _launch = BurstAt; // The first wheel breaks up before the normal radial launch.
+            if (mon != null)
+            {
+                _monW = mon.Width; _monH = mon.Height;
+                // The chase uses the width of the display containing the gesture.
+                CenterX = mon.Left + mon.Width * 0.5;
+                CenterY = mon.Top + mon.Height * 0.5;
+            }
+
+            List<SwordDef> second = AddRing(allThemes[PartnerKey(Theme)], -1, 96, 0.0, 850, -140, 9, 410, 0.13);
+            List<SwordDef> third = AddRing(Theme, -2, 132, 0.5, 1430, -300, 5, 540, -0.08);
+            second.ForEach(delegate(SwordDef d) { d.Outer = true; d.Birth = Ring2At + 0.75 * ((d.Angle / Math.PI) % 1.0); });
+            third.ForEach(delegate(SwordDef d) { d.Outer = true; d.Birth = Ring3At + 0.85 * ((d.Angle * 1.5 / Math.PI) % 1.0); });
+            for (int i = 0; i < _defs.Count; i++)
+            {
+                SwordDef d = _defs[i];
+                double turn = d.Angle / (2.0 * Math.PI);
+                turn -= Math.Floor(turn);
+                // The outer wheels leave first, so the sky empties from the outside in.
+                d.BreakAt = d.Layer == -2 ? GatherAt + 0.7 * turn : d.Layer == -1 ? GatherAt + 0.35 + 0.7 * turn
+                    : d.Wheel ? GatherAt + 0.95 + 0.6 * turn : GatherAt + 1.2 * _rng.NextDouble();
+                d.Travel = 1.70 + 0.48 * _rng.NextDouble();
+                d.Arch = 150.0 + 90.0 * _rng.NextDouble();
+                d.Cached = false;
+            }
+
+            _rises.Clear();
+            for (int i = 0; i < 420; i++)
+            {
+                Rise r = new Rise();
+                r.Angle = _rng.NextDouble() * 2.0 * Math.PI;
+                r.Radius = 650.0 + 1100.0 * _rng.NextDouble();
+                r.Y = 250.0 + 900.0 * _rng.NextDouble();
+                r.Birth = GatherAt + 0.1 + 2.0 * _rng.NextDouble();
+                r.Life = 0.8 + 0.45 * _rng.NextDouble();
+                r.Size = 0.7 + 0.9 * _rng.NextDouble();
+                r.Gold = _rng.NextDouble() < 0.35;
+                _rises.Add(r);
+            }
+        }
+
+        // ------------------------------------------------------------------------- frame
+
+        private void DrawMyriad(EffectLayers layers, double originX, double originY, double scaleX, double scaleY, double width, double height, double age, ArrayAssets assets)
+        {
+            // Skim the valley, bank along the rim and let the array recede as it fires.
+            double approach = Smooth((age - 0.65) / 2.15);
+            double close = Smooth((age - 2.70) / 1.15) * (1.0 - Smooth((age - 4.30) / 1.60));
+            double sweep = Smooth((age - 3.40) / 2.25);
+            double reveal = Smooth((age - 5.30) / 2.70);
+            double chase = Smooth((age - GatherAt + 0.55) / 1.65) * (1.0 - Smooth((age - ForgeAt + 0.40) / 1.15));
+            double tilt = (5.0 + 19.0 * (1.0 - approach) - 12.0 * chase) * Math.PI / 180.0;
+            double yaw = (-29.0 * (1.0 - approach) + 25.0 * close * (2.0 * sweep - 1.0)
+                + 27.0 * Math.Sin(Math.PI * reveal) - 17.0 * chase) * Math.PI / 180.0;
+            double push = 0.15 + 0.55 * approach + 1.37 * close - 0.36 * reveal + 0.16 * chase;
+            double shake = 9.0 * Pulse(age, _lock, 0.35) + 10.0 * Pulse(age, Ring2At + 0.5, 0.45) + 14.0 * Pulse(age, Ring3At + 0.6, 0.55)
+                + 12.0 * Pulse(age, ImpactAt, 0.48) + 23.0 * Pulse(age, BurstAt, 0.57);
+            _st = Math.Sin(tilt); _ct = Math.Cos(tilt); _sy = Math.Sin(yaw); _cyaw = Math.Cos(yaw);
+            _sc = scaleX * FitScale * push;
+            _base = scaleX * FitScale;
+            _pan = _monW * scaleX * (0.18 * (1.0 - approach) + 0.32 * (1.0 - 2.3 * sweep) * close
+                - 0.24 * Math.Sin(Math.PI * reveal) - 0.23 * chase);
+            _cx = (CenterX - originX) * scaleX + _pan + shake * Math.Sin(age * 71.0) * _base;
+            _cy = (CenterY - originY) * scaleY + shake * Math.Cos(age * 83.0) * _base;
+            _screenW = _monW * scaleX;
+            _screenH = _monH * scaleY;
+            // The camera catches up with the quarry, turns around it and pulls aside for the last pass.
+            double catchUp = Smooth((age - 11.45) / 2.80);
+            double circle = Smooth((age - 13.60) / 2.85);
+            double pullBack = Smooth((age - 16.85) / 1.16);
+            _targetX = _cx - _pan + _screenW * (0.34 - 0.41 * catchUp + 0.115 * circle + 0.175 * pullBack
+                - 0.09 * Smooth((age - 18.08) / 1.02));
+            _targetY = _cy + _screenH * (-0.15 + 0.22 * catchUp - 0.14 * circle + 0.07 * pullBack);
+            _radius = Math.Min(_screenH, _screenW) * (0.058 + 0.138 * catchUp - 0.071 * circle
+                + 0.123 * Smooth((age - 16.0) / 1.20) - 0.108 * pullBack + 0.055 * Smooth((age - 18.0) / 0.72));
+
+            double energy = 0.75 + 0.7 * Pulse(age, 0.15, 0.5) + 0.45 * Pulse(age, _lock, 0.45) + 0.8 * Pulse(age, Ring2At + 0.4, 0.6)
+                + 0.9 * Pulse(age, Ring3At + 0.5, 0.7) + 0.06 * Math.Sin(age * 5.0);
+            double wheel = Clamp(age / 0.25, 0.0, 1.0) * (1.0 - Smooth((age - GatherAt - 0.7) / 0.8));
+
+            using (DrawingContext dc = layers.Back.Open()) MyriadBackdrop(dc, assets, age, wheel);
+            MyriadSwordsMesh(layers.Swords, assets, age, wheel, energy, width, height);
+            using (DrawingContext dc = layers.ArrayFront.Open()) MyriadForeground(dc, assets, age, wheel, energy);
+        }
+
+        // ------------------------------------------------------------------------- swords
+
+        /// <summary>Place of a sword in its wheel, in world space.</summary>
+        private bool HomePose(SwordDef d, double t, out Pose p, out double len)
+        {
+            len = d.Len;
+            if (!d.Outer)
+            {
+                if (!GetPose(d, t, out p)) return false;
+                Unrotate(ref p.Hx, ref p.Hy, ref p.Hz);
+                Unrotate(ref p.Ax, ref p.Ay, ref p.Az);
+                Unrotate(ref p.Bx, ref p.By, ref p.Bz);
+                return true;
+            }
+            p = new Pose();
+            double born = Clamp((t - d.Birth) / 1.0, 0.0, 1.0);
+            if (born <= 0.0) return false;
+            double e = EaseOut(born), dir = Math.Sign(d.Spin), inner = WheelRadius + 90.0;
+            double ang = d.Angle + d.Spin * t - dir * 0.9 * (1.0 - e);
+            double radius = inner + (d.Radius - inner) * (e + 0.09 * Math.Sin(Math.PI * born));
+            double ca = Math.Cos(ang), sa = Math.Sin(ang), ce = Math.Cos(d.Elevation), along = 1.0 - e;
+            double tx = -sa * dir, ty = ca * dir;
+            p.Ax = ca * ce * (1.0 - along) + tx * along;
+            p.Ay = sa * ce * (1.0 - along) + ty * along;
+            p.Az = Math.Sin(d.Elevation);
+            Normalize(ref p.Ax, ref p.Ay, ref p.Az);
+            p.Hx = ca * radius; p.Hy = sa * radius; p.Hz = WheelZ + (d.Z - WheelZ) * e;
+            len = d.Len * (0.35 + 0.65 * e);
+            double sx = tx, sy2 = ty, sz = 0.0, dot = sx * p.Ax + sy2 * p.Ay;
+            sx -= p.Ax * dot; sy2 -= p.Ay * dot; sz -= p.Az * dot;
+            Normalize(ref sx, ref sy2, ref sz);
+            double ux = p.Ay * sz - p.Az * sy2, uy = p.Az * sx - p.Ax * sz, uz = p.Ax * sy2 - p.Ay * sx;
+            // A flourish once the sword has arrived: it turns once about its own blade.
+            double roll = 0.3 * Math.Sin(t * 1.6 + d.Angle * 4.0) + (1.0 - e) * 6.0 + 2.0 * Math.PI * Smooth((t - d.Birth - 0.95) / 0.55);
+            double cr = Math.Cos(roll), sr = Math.Sin(roll);
+            p.Bx = sx * cr + ux * sr; p.By = sy2 * cr + uy * sr; p.Bz = sz * cr + uz * sr;
+            return true;
+        }
+
+        private static void VortexPoint(double x0, double y0, double z0, double arch, double u, out double x, out double y, out double z)
+        {
+            // Separate the ranks into three twisting wakes. The outer bend comes towards the viewer.
+            double e = EaseOut(u / 0.52), v = 1.0 - u;
+            double phase = Math.Floor((Math.Atan2(y0, x0) + Math.PI) * 1.5 / Math.PI) * 2.0944;
+            double a = phase - 3.6 * u + 0.008 * (arch - 190.0), r = v * (245.0 + arch);
+            double bend = Math.Sin(Math.PI * u);
+            x = x0 * (1.0 - e) + e * (r * Math.Cos(a) + 920.0 * bend);
+            y = y0 * (1.0 - e) + e * (r * Math.Sin(a) + 290.0 * Math.Sin(6.28 * u) + GatherY);
+            z = z0 * (1.0 - e) + e * (215.0 * Math.Cos(a) * v + 290.0 * bend);
+        }
+
+        /// <summary>Pose in view space. u is 0 in the wheel and runs to 1 at the meeting point.</summary>
+        private bool MyriadPose(SwordDef d, double t, out Pose p, out double len, out double u)
+        {
+            u = Clamp((t - d.BreakAt) / d.Travel, 0.0, 1.0);
+            if (u <= 0.0)
+            {
+                if (!HomePose(d, t, out p, out len)) return false;
+            }
+            else
+            {
+                if (u >= 1.0) { p = new Pose(); len = 0.0; return false; }
+                if (!d.Cached)
+                {
+                    if (!HomePose(d, d.BreakAt, out d.Home, out d.HomeLen)) { p = new Pose(); len = 0.0; return false; }
+                    d.Cached = true;
+                }
+                p = d.Home;
+                double x, y, z, nx, ny, nz;
+                VortexPoint(d.Home.Hx, d.Home.Hy, d.Home.Hz, d.Arch, u, out x, out y, out z);
+                VortexPoint(d.Home.Hx, d.Home.Hy, d.Home.Hz, d.Arch, u + 0.012, out nx, out ny, out nz);
+                nx -= x; ny -= y; nz -= z;
+                Normalize(ref nx, ref ny, ref nz);
+                // Turn into the direction of flight.
+                double k = Smooth(u * 3.5);
+                p.Ax += (nx - p.Ax) * k; p.Ay += (ny - p.Ay) * k; p.Az += (nz - p.Az) * k;
+                Normalize(ref p.Ax, ref p.Ay, ref p.Az);
+                double dot = p.Bx * p.Ax + p.By * p.Ay + p.Bz * p.Az;
+                p.Bx -= p.Ax * dot; p.By -= p.Ay * dot; p.Bz -= p.Az * dot;
+                Normalize(ref p.Bx, ref p.By, ref p.Bz);
+                p.Hx = x; p.Hy = y; p.Hz = z;
+                len = d.HomeLen * (1.0 - 0.64 * Smooth(u / 0.37)) * (1.0 - Smooth((u - 0.68) / 0.32));
+            }
+            Rotate(ref p.Hx, ref p.Hy, ref p.Hz);
+            Rotate(ref p.Ax, ref p.Ay, ref p.Az);
+            Rotate(ref p.Bx, ref p.By, ref p.Bz);
+            return true;
+        }
+
+        private static int CompareMyriadOrder(Drawn a, Drawn b)
+        {
+            int c = a.Order.CompareTo(b.Order);
+            return c != 0 ? c : a.Depth.CompareTo(b.Depth);
+        }
+
+        private void MyriadSwordsMesh(StripMesh mesh, ArrayAssets assets, double age, double wheel, double energy, double width, double height)
+        {
+            _drawn.Clear();
+            for (int i = 0; i < _defs.Count; i++)
+            {
+                Drawn s = new Drawn();
+                s.Def = _defs[i];
+                double u;
+                if (!MyriadPose(s.Def, age, out s.P, out s.Len, out u) || s.P.Hz > NearLimit) continue;
+                s.Order = u > 0.0 ? 4 : s.Def.Layer;
+                s.Depth = s.P.Hz + Math.Min(NearLimit, s.P.Hz + s.P.Az * s.Len);
+                s.Scale = Project(s.P.Hx, s.P.Hy, s.P.Hz, out s.HiltX, out s.HiltY);
+                double len = s.P.Az > 1e-4 ? Math.Min(s.Len, (NearLimit - s.P.Hz) / s.P.Az) : s.Len;
+                Project(s.P.Hx + s.P.Ax * len, s.P.Hy + s.P.Ay * len, s.P.Hz + s.P.Az * len, out s.TipX, out s.TipY);
+                _drawn.Add(s);
+            }
+            _drawn.Sort(CompareMyriadOrder);
+
+            mesh.Begin(width, height);
+            if (wheel > 0.01)
+            {
+                DrawWheelLight(mesh, assets, age, wheel, energy);
+                double seal = Smooth((age - Ring2At - 0.5) / 0.9) * (1.0 - Smooth((age - GatherAt) / 0.7));
+                if (seal > 0.0)
+                {
+                    MeshPlane(mesh, assets.GroundDisc(Formation, true, Theme), 865.0, -0.22 * age, -155.0, seal * 0.88);
+                    MeshPlane(mesh, assets.Tinted("dageng_arcs", Theme.RunePrimary, White), 1430.0, 0.34 * age, -330.0,
+                        seal * Smooth((age - Ring3At) / 1.1));
+                }
+            }
+            bool heartDone = wheel <= 0.01;
+            BitmapSource streak = assets.Tinted("streak", Pale(Theme.RunePrimary), Pale(Theme.RunePrimary));
+            int from = 0;
+            while (from < _drawn.Count)
+            {
+                int order = _drawn[from].Order;
+                int to = from;
+                while (to < _drawn.Count && _drawn[to].Order == order) to++;
+                if (order > 2 && !heartDone) { DrawWheelHeart(mesh, assets, age, wheel, energy, 0.0); heartDone = true; }
+                if (order == 2) DrawNeedles(mesh, assets, age, 1.0 - Smooth((age - GatherAt - 0.5) / 0.45));
+
+                // Light behind swords in flight.
+                bool entering = order >= 1 && order <= 3 && age < _lock + 0.40;
+                if (order == 4 || entering)
+                {
+                    mesh.BeginBatch(order == 4 ? assets.Tinted("streak", Theme.RunePrimary, White) : streak, 0.72);
+                    for (int i = from; i < to; i++)
+                    {
+                        if (order == 4) AddVortexTrail(mesh, _drawn[i], age);
+                        else AddTrail(mesh, _drawn[i], age);
+                    }
+                    mesh.EndBatch();
+                }
+                BitmapSource sheet = null;
+                // The far wheel picks up some sky through the blades.
+                double alpha = order == -2 ? 0.94 : 1.0;
+                for (int i = from; i < to; i++)
+                {
+                    Drawn s = _drawn[i];
+                    double mid = Clamp(s.P.Hz + s.P.Az * s.Len * 0.5, -5000.0, NearLimit);
+                    BitmapSource b = assets.Sword(s.Def.Theme.Key, 1.05 * s.Len * _sc * CameraDistance / (CameraDistance - mid) * _pixelScale);
+                    if (b != sheet)
+                    {
+                        if (sheet != null) mesh.EndBatch();
+                        sheet = b;
+                        mesh.BeginBatch(sheet, alpha);
+                    }
+                    if (sheet != null) AddSword(mesh, s, age);
+                }
+                if (sheet != null) mesh.EndBatch();
+                from = to;
+            }
+            if (!heartDone) DrawWheelHeart(mesh, assets, age, wheel, energy, 0.0);
+            if (age < 3.0) DrawDarts(mesh, assets, age);
+            DrawFlyBy(mesh, assets, age);
+            DrawRises(mesh, assets, age);
+
+            if (age >= ChaseAt) DrawPursuit(mesh, assets, age);
+            DrawEmbers(mesh, assets, age);
+        }
+
+        private void AddVortexTrail(StripMesh mesh, Drawn s, double age)
+        {
+            const int Rows = 9;
+            double[] px = _wakeX, py = _wakeY, pw = _wakeW;
+            int n = 0;
+            for (int i = 0; i < Rows; i++)
+            {
+                double u = (age - i * 0.030 - s.Def.BreakAt) / s.Def.Travel;
+                if (u < 0.0) break;
+                double x, y, z;
+                VortexPoint(s.Def.Home.Hx, s.Def.Home.Hy, s.Def.Home.Hz, s.Def.Arch, u, out x, out y, out z);
+                Rotate(ref x, ref y, ref z);
+                if (z > NearLimit) break;
+                pw[n] = Project(x, y, z, out px[n], out py[n]);
+                n++;
+            }
+            if (n >= 3) AddStreak(mesh, px, py, pw, n, 0.090 * s.Len * _sc);
+        }
+
+        /// <summary>Streaks of sword light rising from below into the vortex.</summary>
+        private void DrawRises(StripMesh mesh, ArrayAssets assets, double age)
+        {
+            const int Rows = 6;
+            if (age < GatherAt || age > ForgeAt + 1.2) return;
+            double[] px = _wakeX, py = _wakeY, pw = _wakeW;
+            Color gold = GoldFor(Formation, Theme);
+            for (int c = 0; c < 2; c++)
+            {
+                mesh.BeginBatch(assets.Tinted("streak", c == 0 ? Theme.RunePrimary : gold, White), 1.0);
+                for (int i = 0; i < _rises.Count; i++)
+                {
+                    Rise r = _rises[i];
+                    double u = (age - r.Birth) / r.Life;
+                    if (r.Gold != (c == 1) || u <= 0.0 || u >= 1.0) continue;
+                    int n = 0;
+                    for (; n < Rows; n++)
+                    {
+                        double x, y, z;
+                        VortexPoint(Math.Cos(r.Angle) * r.Radius, r.Y, Math.Sin(r.Angle) * r.Radius * 0.5, 0.0, Math.Max(0.0, u - 0.035 * n), out x, out y, out z);
+                        Rotate(ref x, ref y, ref z);
+                        if (z > NearLimit) break;
+                        pw[n] = Project(x, y, z, out px[n], out py[n]);
+                    }
+                    if (n < Rows) continue;
+                    AddStreak(mesh, px, py, pw, n, 6.0 * r.Size * Math.Min(1.0, 6.0 * Math.Min(u, 1.0 - u)) * _sc);
+                }
+                mesh.EndBatch();
+            }
+        }
+
+        private readonly double[] _wakeX = new double[9], _wakeY = new double[9], _wakeW = new double[9];
+
+        private void AddFlyingBlade(StripMesh mesh, BitmapSource sheet, double length, double roll)
+        {
+            double dx = _wakeX[0] - _wakeX[1], dy = _wakeY[0] - _wakeY[1];
+            double d = Math.Max(0.001, Math.Sqrt(dx * dx + dy * dy));
+            double len = length * _wakeW[0];
+            AddFlatSword(mesh, sheet, _wakeX[0], _wakeY[0], dx / d, dy / d, len, ViewOf(roll), 1.0, len * 1.02);
+        }
+
+        // The first flights overtake the viewer. The second salvo flies out from the moving array.
+        private void DrawFlyBy(StripMesh mesh, ArrayAssets assets, double age)
+        {
+            bool inbound = age < 3.1;
+            double time = inbound ? age : age - 4.10;
+            if (time < 0.0 || time > 3.30) return;
+            double H = _screenH, bank = 0.63 * Math.Sin(time * 2.5);
+            double[] x = _wakeX, y = _wakeY, w = _wakeW;
+            BitmapSource blade = assets.Sword(Theme.Key, 0.54 * H * _pixelScale);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                mesh.BeginBatch(pass == 0 ? assets.Tinted("streak", Theme.RunePrimary, White) : blade, pass == 0 ? 0.82 : 1.0);
+                // Paint from back to front. Each rank has its own bank and small offsets in the slipstream.
+                for (int j = 0; j < 108; j++)
+                {
+                    int i = inbound ? j : 107 - j, rank = i % 3;
+                    double phase = rank * 2.0944, side = Math.Cos(i * 3.72), lift = Math.Sin(i * 1.93);
+                    double u = (time - 0.016 * i - 0.065 * lift) / (inbound ? 1.24 : 1.51);
+                    if (u <= 0.0 || u >= 1.0) continue;
+                    int rows = pass == 0 ? x.Length : 2;
+                    for (int n = 0; n < rows; n++)
+                    {
+                        double t = Math.Max(0.0, u - n * (pass == 0 ? 0.031 : 0.006));
+                        double q = inbound ? 1.0 - t : t;
+                        double a = phase + 3.85 * t + bank;
+                        double z = 1.0 / (1.0 - 0.82 * q), r = q * (0.185 + side * 0.045);
+                        double bend = Math.Sin(q * Math.PI);
+                        x[n] = _cx + H * z * (r * Math.Cos(a) + (inbound ? -0.33 : 0.48) * q + 0.11 * bend);
+                        y[n] = _cy + H * z * (r * Math.Sin(a) + (inbound ? 0.19 : -0.085) * q + 0.04 * lift * q - 0.115 * bend);
+                        w[n] = z * (0.94 + 0.23 * side);
+                    }
+                    double grow = Smooth(u * 10.0) * Smooth((1.0 - u) * 8.0);
+                    if (pass == 0) AddStreak(mesh, x, y, w, rows, 0.010 * H * grow);
+                    else AddFlyingBlade(mesh, blade, H * 0.113 * grow, 0.85 * Math.Sin(5.0 * u + i));
+                }
+                mesh.EndBatch();
+            }
+        }
+
+        /// <summary>A sword in screen space: pommel at (x, y), blade along the unit vector (dx, dy), cut off at dMax.</summary>
+        private void AddFlatSword(StripMesh mesh, BitmapSource sheet, double x, double y, double dx, double dy, double len, int view, double light, double dMax)
+        {
+            const int Rows = 8;
+            double dMin = -0.03 * len;
+            dMax = Math.Min(dMax, 1.02 * len);
+            if (sheet == null || dMax <= dMin) return;
+            double u0 = (view + 0.004) / ArrayAssets.RollFrames, u1 = (view + 0.996) / ArrayAssets.RollFrames, hw = ArrayAssets.SwordHalfWidth * len;
+            for (int i = 0; i < Rows; i++)
+            {
+                double d = dMax + (dMin - dMax) * i / (Rows - 1), v = (1.02 - d / len) / 1.05;
+                mesh.AddRow(i == 0, x + dx * d, y + dy * d, dy * hw, -dx * hw, new Point(u0, v), new Point(u1, v), light);
+            }
+        }
+
+        private static int ViewOf(double roll)
+        {
+            int view = (int)Math.Round(roll / Math.PI * ArrayAssets.RollFrames) % ArrayAssets.RollFrames;
+            return view < 0 ? view + ArrayAssets.RollFrames : view;
+        }
+
+        // A sword flies from the released wheel into a banked orbit, then cuts across the target.
+        // The trail samples past positions with the current camera so it stays on the flight path.
+        private void PursuitPoint(int i, double t, double camera, out double x, out double y, out double depth)
+        {
+            int h = HashInt(i * 139 + 113), lane = i % 3;
+            double f = i / (double)_defs.Count, offset = (h % 997) / 997.0 - 0.5, spread = (h / 997 % 991) / 991.0 - 0.5;
+            double u = Clamp((t - ChaseAt - 1.68 * f - 0.10 * offset) / 1.52, 0.0, 1.0);
+            double tick = t - 14.0, ring = lane * (2.0 * Math.PI / 3.0);
+            double spin = 1.95 * tick + 1.1 * Smooth(tick / 1.65);
+            double a = ring + spin - f * 4.05 + 0.20 * offset;
+            double collapse = Smooth((t - ConvergeAt - 0.55 * f - 0.12 * spread) / 0.79);
+            double radius = (0.35 + 0.16 * offset + 0.22 * (1.0 - f)) * (1.0 - 0.93 * collapse);
+            // Let a few outriders skim the camera outside the tight formation.
+            if (i % 13 == 0) radius *= 1.29;
+            double tilt = 0.72 + 0.46 * Math.Sin(1.63 * (camera - 12.95)) + 0.21 * spread + 0.22 * (lane - 1);
+            double bank = -0.51 + (lane - 1) * 0.64 + 1.37 * Smooth((camera - 13.5) / 2.2);
+            double px = radius * Math.Cos(a), py = radius * Math.Sin(a) * Math.Cos(tilt);
+            double pz = radius * Math.Sin(a) * Math.Sin(tilt);
+            double ox = px * Math.Cos(bank) - py * Math.Sin(bank);
+            double oy = px * Math.Sin(bank) + py * Math.Cos(bank);
+
+            // A near bend in front of the camera links the mouth of the vortex to the orbit.
+            double v = 1.0 - u, b0 = v * v * v, b1 = 3.0 * v * v * u, b2 = 3.0 * v * u * u;
+            double angle = ring + 2.9 * u + 0.37 * offset;
+            double home = Smooth((camera - 11.22) / 1.42);
+            double field = Math.Min(_screenH, _screenW);
+            double startX = (_cx - _targetX) / field - 1.05 * home;
+            double startY = (_cy - _targetY) / field + 0.53 * home;
+            double bx = b0 * startX + b1 * (-0.98 + 0.30 * Math.Cos(angle)) + b2 * (-0.62 + 0.22 * offset);
+            double by = b0 * startY + b1 * (0.11 + 0.54 * Math.Sin(angle) + 0.19 * spread) + b2 * (-0.37 + 0.30 * Math.Cos(angle));
+            double z = b1 * 1.02 + b2 * (0.57 + 0.24 * spread) + u * u * u * pz;
+            double blend = Smooth((u - 0.40) / 0.60);
+            depth = 1.0 / (1.0 - z);
+            x = _targetX + field * depth * (bx + blend * ox);
+            y = _targetY + field * depth * (by + blend * oy);
+        }
+
+        private void DrawPursuit(StripMesh mesh, ArrayAssets assets, double age)
+        {
+            double H = Math.Min(_screenH, _screenW);
+            double show = Smooth((age - ChaseAt) / 0.47);
+            double breakUp = age - BurstAt;
+            double[] x = _wakeX, y = _wakeY, w = _wakeW;
+            for (int layer = 0; layer < 2; layer++)
+            {
+                if (layer == 1) DrawQuarry(mesh, assets, age, show, breakUp);
+                if (age > ConvergeAt + 1.40) continue;
+                for (int group = 0; group < 2; group++)
+                {
+                    bool gold = group == 1;
+                    BitmapSource sheet = assets.Sword(gold ? PartnerKey(Theme) : Theme.Key, H * _pixelScale * (layer == 0 ? 0.13 : 0.34));
+                    BitmapSource glow = assets.Tinted("streak", gold ? GoldFor(Formation, Theme) : Theme.RunePrimary, White);
+                    for (int pass = 0; pass < 2; pass++)
+                    {
+                        mesh.BeginBatch(pass == 0 ? glow : sheet, (pass == 0 ? 0.76 : 1.0) * (layer == 0 ? 0.80 : 1.0));
+                        for (int i = 0; i < _defs.Count; i++)
+                        {
+                            if (gold != (_defs[i].Layer == -1)) continue;
+                            int hash = HashInt(i * 139 + 113);
+                            double f = i / (double)_defs.Count, random = (hash % 997) / 997.0 - 0.5;
+                            double fly = age - ChaseAt - 1.68 * f - 0.10 * random;
+                            double left = ConvergeAt + 0.55 * f + 0.12 * ((hash / 997 % 991) / 991.0 - 0.5) + 0.79 - age;
+                            if (fly <= 0 || left <= 0) continue;
+                            PursuitPoint(i, age, age, out x[0], out y[0], out w[0]);
+                            if ((w[0] > 1.0) != (layer == 1)) continue;
+                            double envelope = Smooth(fly / 0.21) * Smooth(left / 0.19);
+                            double span = ((i % 13 == 0 ? 0.195 : 0.110) + 0.055 * random) * H * envelope;
+                            int rows = pass == 0 ? x.Length : 2;
+                            for (int k = 1; k < rows; k++)
+                                PursuitPoint(i, age - k * (pass == 0 ? 0.031 : 0.011), age, out x[k], out y[k], out w[k]);
+                            if (pass == 0) AddStreak(mesh, x, y, w, rows, span * 0.105);
+                            else
+                            {
+                                // Foreshorten the blade when it turns into the screen.
+                                double dx = x[0] - x[1], dy = y[0] - y[1], dz = H * (w[0] - w[1]);
+                                double speed = dx * dx + dy * dy;
+                                double along = Math.Sqrt(speed / Math.Max(0.001, speed + dz * dz));
+                                AddFlyingBlade(mesh, sheet, span * along, 0.8 * Math.Cos(i + age * 3.6));
+                            }
+                        }
+                        mesh.EndBatch();
+                    }
+                }
+            }
+            DrawPiercer(mesh, assets, age);
+            DrawSplinters(mesh, assets, age, ImpactAt - 0.48, false);
+            DrawSplinters(mesh, assets, age, BurstAt, true);
+        }
+
+        private void DrawSplinters(StripMesh mesh, ArrayAssets assets, double age, double start, bool shatter)
+        {
+            double t = age - start;
+            if (t <= 0.0 || t > 2.2) return;
+            double H = _screenH;
+            for (int group = 0; group < 2; group++)
+            {
+                mesh.BeginBatch(assets.Tinted("streak", group == 0 ? GoldFor(Formation, Theme) : Theme.RunePrimary, White), Smooth((Duration - age) / 0.65));
+                for (int i = group; i < 880; i += 2)
+                {
+                    int h = HashInt(i * 341 + 51);
+                    double q = (h % 997) / 997.0, s = (h / 997 % 991) / 991.0;
+                    double u = t - (shatter ? 0.19 : 0.78) * q;
+                    double life = 0.36 + s * (shatter ? 1.62 : 0.66);
+                    if (u <= 0.0 || u >= life) continue;
+                    double angle = i * 2.39996 + 1.36 * q;
+                    double dx = Math.Cos(angle), dy = Math.Sin(angle);
+                    double speed = (0.32 + 1.48 * ((h / 31) % 983) / 983.0) * (shatter ? 1.0 : 0.55);
+                    for (int j = 0; j < 4; j++)
+                    {
+                        double v = Math.Max(0, u - 0.017 * j);
+                        double r = _radius * (shatter ? 0.42 : 0.95) + H * speed * Math.Log(1 + 4.6 * v) / 3.2;
+                        _wakeX[j] = _targetX + dx * r + H * v * (shatter ? 0.26 * q : -0.09 * dy);
+                        _wakeY[j] = _targetY + dy * r + H * v * (0.35 * v - 0.18 * q);
+                        _wakeW[j] = 1.0;
+                    }
+                    AddStreak(mesh, _wakeX, _wakeY, _wakeW, 4, H * (0.0033 + 0.011 * q * q) * (1 - u / life));
+                }
+                mesh.EndBatch();
+            }
+        }
+
+        // ------------------------------------------------------------------------- the quarry: a crystal inside an armillary sphere
+
+        private struct Vec
+        {
+            public double X, Y, Z;      // x right, y down, z towards the viewer
+            public Vec(double x, double y, double z) { X = x; Y = y; Z = z; }
+            public static Vec operator +(Vec a, Vec b) { return new Vec(a.X + b.X, a.Y + b.Y, a.Z + b.Z); }
+            public static Vec operator -(Vec a, Vec b) { return new Vec(a.X - b.X, a.Y - b.Y, a.Z - b.Z); }
+            public static Vec operator *(Vec a, double k) { return new Vec(a.X * k, a.Y * k, a.Z * k); }
+            public double Dot(Vec b) { return X * b.X + Y * b.Y + Z * b.Z; }
+            public Vec Cross(Vec b) { return new Vec(Y * b.Z - Z * b.Y, Z * b.X - X * b.Z, X * b.Y - Y * b.X); }
+            public Vec Unit() { return this * (1.0 / Math.Max(1e-9, Math.Sqrt(Dot(this)))); }
+            /// <summary>Turned about a unit axis.</summary>
+            public Vec Turn(Vec axis, double angle)
+            {
+                double c = Math.Cos(angle), s = Math.Sin(angle);
+                return this * c + axis.Cross(this) * s + axis * (axis.Dot(this) * (1.0 - c));
+            }
+        }
+
+        private class Facet { public Vec A, B, C, Mid, Spin; public int Cut; public double Speed, Out, Depth, Light; public Vec Pa, Pb, Pc; }
+        private static readonly Vec LightFrom = new Vec(-0.52, -0.60, 0.61), Glint = new Vec(-0.29, -0.33, 0.90);
+        private static readonly Facet[] _crystal = BuildCrystal();
+
+        /// <summary>80 plates on a sphere of radius 1. The corners are pushed about, so no two plates are alike.</summary>
+        private static Facet[] BuildCrystal()
+        {
+            double g = (1.0 + Math.Sqrt(5.0)) / 2.0;
+            List<Vec> v = new List<Vec>();
+            for (int i = 0; i < 12; i++)
+            {
+                double one = (i & 1) == 0 ? 1.0 : -1.0, big = (i & 2) == 0 ? g : -g;
+                v.Add((i < 4 ? new Vec(0, one, big) : i < 8 ? new Vec(one, big, 0) : new Vec(big, 0, one)).Unit());
+            }
+            Func<Vec, Vec> rough = delegate(Vec p)
+            {
+                // The same point must move the same way for each of its plates.
+                int h = HashInt((int)Math.Round(p.X * 900.0) * 73 + (int)Math.Round(p.Y * 900.0) * 179 + (int)Math.Round(p.Z * 900.0) * 283);
+                Vec shift = new Vec(h % 97 / 97.0 - 0.5, h / 97 % 89 / 89.0 - 0.5, h / 8633 % 83 / 83.0 - 0.5);
+                return (p + shift * 0.20).Unit() * (0.95 + 0.10 * (h % 61) / 61.0);
+            };
+            List<Facet> found = new List<Facet>();
+            for (int i = 0; i < 12; i++)
+            {
+                for (int j = i + 1; j < 12; j++)
+                {
+                    for (int k = j + 1; k < 12; k++)
+                    {
+                        // Neighbours in an icosahedron are closer than any other pair.
+                        if (v[i].Dot(v[j]) < 0.4 || v[j].Dot(v[k]) < 0.4 || v[i].Dot(v[k]) < 0.4) continue;
+                        Vec a = v[i], b = v[j], c = v[k], ab = (a + b).Unit(), bc = (b + c).Unit(), ca = (c + a).Unit();
+                        Vec[] corners = { a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca };
+                        for (int n = 0; n < 12; n += 3)
+                        {
+                            int h = HashInt(found.Count * 91 + 17);
+                            Facet f = new Facet();
+                            f.A = rough(corners[n]); f.B = rough(corners[n + 1]); f.C = rough(corners[n + 2]);
+                            f.Mid = (f.A + f.B + f.C) * (1.0 / 3.0);
+                            f.Out = (f.B - f.A).Cross(f.C - f.A).Dot(f.Mid) > 0.0 ? 1.0 : -1.0;     // which way round the corners run
+                            f.Spin = new Vec(h % 97 / 48.0 - 1.0, h / 97 % 89 / 44.0 - 1.0, 0.4).Unit();
+                            f.Speed = 0.45 + 0.85 * (h / 31 % 101) / 101.0;
+                            f.Cut = h / 7 % ArrayAssets.Facets;
+                            found.Add(f);
+                        }
+                    }
+                }
+            }
+            return found.ToArray();
+        }
+
+        /// <summary>From units of the crystal radius to the window. Nearer parts look larger.</summary>
+        private Point Place(Vec p, double unit)
+        {
+            double k = unit / Math.Max(0.25, 1.0 - p.Z * unit / (2.6 * _screenH));
+            return new Point(_targetX + p.X * k, _targetY + p.Y * k);
+        }
+
+        /// <summary>Polished metal or stone: a key light on the upper left, a strip light on the right, dark in between.</summary>
+        private static double Lit(Vec n)
+        {
+            double spec = Math.Max(0.0, n.Dot(Glint)), strip = (n.X * 0.86 + n.Y * 0.30 - 0.52) / 0.13;
+            spec *= spec; spec *= spec; spec *= spec; spec *= spec;
+            return Clamp(0.15 + 0.46 * Math.Max(0.0, n.Dot(LightFrom)) + 0.62 * spec + 0.42 * Math.Exp(-strip * strip), 0.0, 1.0);
+        }
+
+        private static int CompareFacets(Facet a, Facet b) { return a.Depth.CompareTo(b.Depth); }
+
+        private readonly List<Facet> _facets = new List<Facet>(_crystal);
+
+        /// <summary>The quarry sits between the two halves of the orbit. Its plates and rings fly apart when the giant sword comes through.</summary>
+        private void DrawQuarry(StripMesh mesh, ArrayAssets assets, double age, double show, double breakUp)
+        {
+            if (breakUp > 2.2) return;
+            double dt = Math.Max(0.0, breakUp), fade = show * (1.0 - Smooth((dt - 0.95) / 1.15));
+            double unit = _radius * (0.6 + 0.4 * show);
+            double crack = Smooth((age - ImpactAt + 0.55) / 0.7) * (0.55 + 0.45 * Smooth((age - ImpactAt) / 1.5));
+            double fly = 0.40 * _screenH / _radius * Math.Log(1.0 + 4.6 * dt), drop = 0.20 * _screenH / _radius * dt * dt;
+            Vec axis = new Vec(0.34, 0.92, 0.19).Unit();
+            double turn = 0.50 * (age - ChaseAt) + 0.9 * Smooth((age - ConvergeAt) / 1.33);
+
+            foreach (Facet f in _facets)
+            {
+                Vec outward = f.Mid.Turn(axis, turn), move = outward * (crack * (0.05 + 0.13 * f.Speed) + fly * f.Speed);
+                // The blow carries the plates along the path of the sword.
+                move = move + new Vec(0.34 * fly * f.Speed, drop - 0.10 * fly * f.Speed, 0.0);
+                double spin = 5.5 * f.Speed * dt + 0.10 * crack * Math.Sin(age * 23.0 + 9.0 * f.Speed);
+                Vec a = (f.A - f.Mid).Turn(axis, turn).Turn(f.Spin, spin), b = (f.B - f.Mid).Turn(axis, turn).Turn(f.Spin, spin), c = (f.C - f.Mid).Turn(axis, turn).Turn(f.Spin, spin);
+                Vec n = (b - a).Cross(c - a).Unit() * f.Out, mid = outward + move;
+                f.Pa = mid + a; f.Pb = mid + b; f.Pc = mid + c;
+                f.Depth = mid.Z;
+                f.Light = n.Z >= 0.0 ? 0.22 + 0.85 * Lit(n) : 0.34;
+            }
+            _facets.Sort(CompareFacets);
+
+            Color cGold = GoldFor(Formation, Theme);
+            DrawArmillary(mesh, assets, age, unit, fade, dt, fly, drop, false);
+            DrawPlates(mesh, assets, unit, fade, false);
+            // The light in the middle leaks out through the cracks.
+            double heart = fade * (1.0 - Smooth(dt / 0.5));
+            double glow = unit * (1.15 + 0.10 * Math.Sin(age * 9.0) + 0.75 * crack);
+            FlatSprite(mesh, assets.Tinted("core", Theme.RunePrimary, White), _targetX, _targetY, glow * 1.25, 0.0, heart * (0.55 + 0.45 * crack));
+            FlatSprite(mesh, assets.Tinted("spark", cGold, White), _targetX, _targetY, glow * 1.1, 0.7 * age, heart * (0.45 + 0.55 * crack));
+            DrawPlates(mesh, assets, unit, fade, true);
+            DrawArmillary(mesh, assets, age, unit, fade, dt, fly, drop, true);
+        }
+
+        private static void FlatSprite(StripMesh mesh, BitmapSource bmp, double x, double y, double radius, double angle, double opacity)
+        {
+            double c = Math.Cos(angle) * radius, s = Math.Sin(angle) * radius;
+            mesh.BeginBatch(bmp, opacity);
+            mesh.AddRow(true, x + s, y - c, c, s, new Point(0, 0), new Point(1, 0));
+            mesh.AddRow(false, x - s, y + c, c, s, new Point(0, 1), new Point(1, 1));
+            mesh.EndBatch();
+        }
+
+        private void DrawPlates(StripMesh mesh, ArrayAssets assets, double unit, double opacity, bool front)
+        {
+            const double Thick = 0.13;
+            mesh.BeginBatch(assets.Picture("crystal"), opacity);
+            foreach (Facet f in _facets)
+            {
+                if ((f.Depth >= 0.0) != front) continue;
+                // Three walls first, then the face or the underside. Only the sides turned to the viewer show.
+                Vec n = (f.Pb - f.Pa).Cross(f.Pc - f.Pa).Unit() * f.Out, down = n * -Thick, mid = (f.Pa + f.Pb + f.Pc) * (1.0 / 3.0);
+                double cell = f.Cut, w = ArrayAssets.Facets;
+                for (int i = 0; i < 3; i++)
+                {
+                    Vec p = i == 0 ? f.Pa : i == 1 ? f.Pb : f.Pc, q = i == 0 ? f.Pb : i == 1 ? f.Pc : f.Pa;
+                    Vec wall = (q - p).Cross(n).Unit();
+                    if (wall.Dot(p - mid) < 0.0) wall = wall * -1.0;
+                    if (wall.Z <= 0.0) continue;
+                    double light = 0.10 + 0.75 * Lit(wall);
+                    AddEdge(mesh, true, Place(p, unit), Place(p + down, unit), new Point((cell + 0.42) / w, 0.62), new Point((cell + 0.42) / w, 0.80), light);
+                    AddEdge(mesh, false, Place(q, unit), Place(q + down, unit), new Point((cell + 0.66) / w, 0.62), new Point((cell + 0.66) / w, 0.80), light);
+                }
+                Vec shift = n.Z >= 0.0 ? new Vec() : down;
+                Point top = new Point((cell + 0.5) / w, 0.01), a = Place(f.Pa + shift, unit), b = Place(f.Pb + shift, unit), c = Place(f.Pc + shift, unit);
+                AddEdge(mesh, true, a, a, top, top, f.Light);
+                AddEdge(mesh, false, b, c, new Point((cell + 0.012) / w, 0.99), new Point((cell + 0.988) / w, 0.99), f.Light);
+            }
+            mesh.EndBatch();
+        }
+
+        private static void AddEdge(StripMesh mesh, bool first, Point a, Point b, Point uvA, Point uvB, double light)
+        {
+            mesh.AddRow(first, (a.X + b.X) * 0.5, (a.Y + b.Y) * 0.5, (b.X - a.X) * 0.5, (b.Y - a.Y) * 0.5, uvA, uvB, light);
+        }
+
+        /// <summary>Three engraved gold rings that turn inside each other. front selects the parts on the viewer's side.</summary>
+        private void DrawArmillary(StripMesh mesh, ArrayAssets assets, double age, double unit, double opacity, double dt, double fly, double drop, bool front)
+        {
+            const int Arcs = 8, Steps = 8;      // a ring breaks into its arcs. The engraving repeats after half a turn.
+            double t = age - ChaseAt, rush = 1.5 * Smooth((age - ConvergeAt) / 1.4);
+            mesh.BeginBatch(assets.Solid("armillary", GoldFor(Formation, Theme)), opacity);
+            for (int order = 0; order < 3; order++)
+            {
+                int i = front ? order : 2 - order;      // far parts from the outside in, near parts from the inside out
+                double way = i == 1 ? -1.0 : 1.0;
+                double radius = 1.27 + 0.215 * i, wide = 0.115 + 0.012 * i, thin = 0.075;
+                Vec pole = new Vec(i == 1 ? 0.95 : 0.25, i == 1 ? -0.25 : 0.93, 0.25).Unit();
+                Vec n = new Vec(0.30 - 0.5 * i, 0.55 * i - 0.42, 0.80).Unit().Turn(pole, way * (0.56 * t + rush) + 1.9 * i);
+                Vec e1 = n.Cross(new Vec(0.0, 1.0, 0.08)).Unit(), e2 = n.Cross(e1);
+                double slide = 0.35 * t * way;
+                for (int arc = 0; arc < Arcs; arc++)
+                {
+                    double from = slide + arc * 2.0 * Math.PI / Arcs, middle = from + Math.PI / Arcs;
+                    int hash = HashInt(i * 57 + arc * 13 + 3);
+                    double speed = 0.55 + 0.6 * (hash % 97) / 97.0, spin = 4.5 * speed * dt;
+                    Vec centre = (e1 * Math.Cos(middle) + e2 * Math.Sin(middle)) * radius;
+                    Vec tumble = new Vec(hash / 97 % 89 / 44.0 - 1.0, hash / 31 % 83 / 41.0 - 1.0, 0.3).Unit();
+                    Vec move = centre * (0.75 * fly * speed / radius) + new Vec(0.30 * fly * speed, drop, 0.0);
+                    Vec side = n.Turn(tumble, spin);
+                    if (side.Z < 0.0) side = side * -1.0;
+                    for (int face = 0; face < 2; face++)
+                    {
+                        bool open = false;
+                        for (int k = 0; k < Steps; k++)
+                        {
+                            double a = from + 2.0 * Math.PI / Arcs * k / Steps, b = a + 2.0 * Math.PI / Arcs / Steps, m = (a + b) * 0.5;
+                            Vec look = (e1 * Math.Cos(m) + e2 * Math.Sin(m)).Turn(tumble, spin);
+                            bool outside = look.Z >= 0.0;
+                            if ((dt > 0.0 ? centre.Z + move.Z >= 0.0 : outside) != front) { open = false; continue; }
+                            for (int end = open ? 1 : 0; end < 2; end++)
+                            {
+                                double q = end == 0 ? a : b;
+                                Vec r = (e1 * Math.Cos(q) + e2 * Math.Sin(q)).Turn(tumble, spin), origin = centre - centre.Turn(tumble, spin) + move;
+                                // The wide face shows its outside or its inside, the narrow one is the edge turned to the viewer.
+                                Vec p = face == 0 ? r * (outside ? radius : radius - thin) : r * (radius - thin * 0.5) + side * wide;
+                                Vec half = face == 0 ? side * wide : r * (thin * 0.5);
+                                Vec normal = face == 1 ? side : outside ? r : r * -1.0;
+                                double u = (arc % (Arcs / 2) + (k + end) / (double)Steps) / (Arcs / 2);
+                                if (n.Turn(tumble, spin).Z < 0.0 != outside) u = 1.0 - u;       // keep the writing readable
+                                Point at = Place(origin + p, unit), top = Place(origin + p + half, unit);
+                                double v0 = face == 0 ? 0.01 : ArrayAssets.BandSplit + 0.01, v1 = face == 0 ? ArrayAssets.BandSplit - 0.01 : 0.99;
+                                mesh.AddRow(!open && end == 0, at.X, at.Y, top.X - at.X, top.Y - at.Y, new Point(u, v1), new Point(u, v0), Math.Min(1.0, 0.06 + 1.22 * Lit(normal)));
+                            }
+                            open = true;
+                        }
+                    }
+                }
+            }
+            mesh.EndBatch();
+        }
+
+        // The pursuing blades take the outline of a single weapon without stopping in mid-air.
+        private void DrawPiercer(StripMesh mesh, ArrayAssets assets, double age)
+        {
+            double t = age - BurstAt;
+            if (t < -2.17 || t > 0.74) return;
+            double H = Math.Min(_screenH, _screenW), width = Math.Min(_screenW, H * 1.95);
+            double join = Smooth((t + 1.54) / 1.32);
+            double advance = Smooth((t + 2.15) / 1.20);
+            double thrust = Math.Pow(Math.Max(0.0, t + 0.48) / 0.48, 3.0);
+            double d = 0.74 - advance * 0.53 - thrust * 0.21;
+            double axis = -0.22 - 0.24 * advance + 0.15 * Smooth((t + 0.83) / 0.95);
+            double dx = Math.Cos(axis), dy = Math.Sin(axis);
+            double length = width * (0.61 - 0.17 * advance + 0.060 * Smooth((t + 0.60) / 0.56));
+            double tx = _targetX - dx * width * d, ty = _targetY - dy * width * d;
+            double alpha = Smooth((t + 2.17) / 0.45) * (1.0 - Smooth((t - 0.20) / 0.48));
+            // Three streams corkscrew along the blade and straighten as the tip breaks through.
+            double focus = Smooth((t + 0.35) / 0.54);
+            for (int group = 0; group < 2; group++)
+            {
+                Color c = group == 0 ? Theme.RunePrimary : GoldFor(Formation, Theme);
+                mesh.BeginBatch(assets.Tinted("streak", c, White), alpha * 0.87);
+                for (int i = 0; i < 84; i++)
+                {
+                    if ((i % 3 == 1) != (group == 1)) continue;
+                    double seed = (HashInt(i * 73) % 997) / 997.0;
+                    double front = (i * 0.618 + (0.98 + 0.37 * seed) * (t + 2.17)) % 1.0;
+                    for (int k = 0; k < _wakeX.Length; k++)
+                    {
+                        double q = 1.0 - front + 0.051 * k;
+                        double a = i % 3 * (2.0 * Math.PI / 3.0) + 6.1 * q + 4.2 * t + 0.39 * seed;
+                        double r = (0.045 + 0.27 * q) * (0.8 + 0.55 * seed) * H * (1.0 - 0.84 * focus);
+                        double side = r * Math.Sin(a), behind = q * length * 1.45;
+                        _wakeX[k] = tx - dx * behind - dy * side;
+                        _wakeY[k] = ty - dy * behind + dx * side;
+                        _wakeW[k] = 1.0 + 0.53 * Math.Cos(a);
+                    }
+                    AddStreak(mesh, _wakeX, _wakeY, _wakeW, _wakeX.Length, (0.004 + seed * 0.012) * H * Math.Sin(front * Math.PI));
+                }
+                mesh.EndBatch();
+            }
+
+            Point[] slots = assets.GiantSlots(Theme.Key);
+            BitmapSource sheet = assets.Sword(Theme.Key, 0.18 * H * _pixelScale);
+            double size = H * (0.136 - 0.068 * join);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                // Hundreds of streaks lie on top of each other, so they must be faint, and gone before the solid sword rolls.
+                mesh.BeginBatch(pass == 0 ? assets.Tinted("streak", Theme.RunePrimary, White) : sheet,
+                    alpha * (pass == 0 ? 1.0 - 0.45 * join : 1.0) * (1.0 - Smooth((t + 0.98) / 0.42)));
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    double q = 1.0 - slots[i].Y;
+                    double angle = 0.69 * i + age * 3.0 - q * 4.5;
+                    double scale = 1.0 + 0.44 * (1.0 - join) * Math.Cos(angle);
+                    double behind = length * (q * scale + 0.07 + 0.12 * (1.0 - join));
+                    double side = slots[i].X * length * 0.38 + (0.09 + 0.51 * q) * H * Math.Sin(angle) * (1.0 - join);
+                    double x = tx - dx * behind - dy * side, y = ty - dy * behind + dx * side;
+                    double a = axis - 0.5 * side / H, ux = Math.Cos(a), uy = Math.Sin(a);
+                    double len = size * scale;
+                    if (pass == 0)
+                    {
+                        double w = len * 0.16;
+                        mesh.AddRow(true, x, y, -uy * w, ux * w, new Point(0.98, 0), new Point(0.98, 1));
+                        mesh.AddRow(false, x - ux * len * 2.0, y - uy * len * 2.0, 0, 0, new Point(0, 0), new Point(0, 1));
+                    }
+                    else AddFlatSword(mesh, sheet, x, y, ux, uy, len, ViewOf(0.77 * Math.Sin(angle)), 1.0, 1.02 * len);
+                }
+                mesh.EndBatch();
+            }
+
+            BitmapSource[] views = assets.Giant(Theme.Key);
+            if (views == null) return;
+            // The face shows while the sword charges, then it drills once around on its way through.
+            double roll = (0.20 + (2.0 * Math.PI - 0.20) * Smooth((t + 0.36) / 0.80)) % Math.PI * 180.0 / Math.PI;
+            double broad = Math.Max(0.45, Math.Abs(Math.Cos(roll * Math.PI / 180.0)));     // the light narrows with the sword
+            bool flip = roll > 90.0;    // both sides look alike, so the second quarter is the first one mirrored
+            BitmapSource sword = views[(int)Math.Round((flip ? 180.0 - roll : roll) / 90.0 * (views.Length - 1))];
+            for (int pass = 0; pass < 3; pass++)
+            {
+                bool solid = pass == 1;
+                BitmapSource img = solid ? sword : assets.Tinted("giant_" + Theme.Key + "_halo", pass == 0 ? Theme.RunePrimary : GoldFor(Formation, Theme), White);
+                if (img == null) continue;
+                double opacity = solid ? Smooth((t + 1.02) / 0.40) : join * (pass == 0 ? 0.47 : 0.15);
+                double span = length * 1.05 * img.PixelHeight * (solid ? 1.0 : 2.0) / sword.PixelHeight;
+                double hw = 0.5 * span * img.PixelWidth / img.PixelHeight * (solid ? 1.0 : broad);
+                mesh.BeginBatch(img, alpha * opacity);
+                for (int j = 0; j < 2; j++)
+                {
+                    double dist = (j - 0.5) * span + 0.505 * length;
+                    mesh.AddRow(j == 0, tx - dx * dist, ty - dy * dist, -dy * hw, dx * hw, new Point(solid && flip ? 1 : 0, j), new Point(solid && flip ? 0 : 1, j));
+                }
+                mesh.EndBatch();
+            }
+        }
+
+        // Keep the same sparks in view as the hot air rises, then drive them out with the pressure wave.
+        private void DrawEmbers(StripMesh mesh, ArrayAssets assets, double age)
+        {
+            double H = _screenH, W = _screenW, t = age - BurstAt;
+            double flare = Pulse(age, ImpactAt, 1.55) + Pulse(age, BurstAt, 1.0);
+            double fade = Smooth(age / 0.5) * Smooth((Duration - age) / 0.9);
+            mesh.BeginBatch(assets.Tinted("streak", GoldFor(Formation, Theme), White), fade);
+            for (int i = 0; i < 540; i++)
+            {
+                int h = HashInt(i * 739 + 325);
+                double speed = 0.12 + (h % 997) * 0.00035;
+                double phase = age * speed * 0.55 + (h / 997 % 991) / 991.0;
+                double life = phase - Math.Floor(phase);
+                double x = (h / 7 % 1009) / 1009.0 - 0.5, y = 0.50 - life;
+                x += 0.045 * Math.Cos(6.0 * life + i);
+                double gust = Math.Max(0.0, t) * speed * 4.0;
+                double px = _cx + x * W * (1.0 + gust), py = _cy + H * (y + (y + 0.11) * gust);
+                double size = H * (0.002 + speed * speed * 0.025) * Math.Sin(life * Math.PI);
+                double dx = H * speed * (0.014 * Math.Sin(6.0 * life + i) - 0.28 * x * flare);
+                double dy = H * speed * (0.025 - 0.23 * y * flare);
+                mesh.AddRow(true, px, py, size, 0, new Point(0.99, 0), new Point(0.99, 1));
+                mesh.AddRow(false, px + dx * 0.33, py + dy * 0.33, size, 0, new Point(0.66, 0), new Point(0.66, 1));
+                mesh.AddRow(false, px + dx, py + dy, size, 0, new Point(0, 0), new Point(0, 1));
+            }
+            mesh.EndBatch();
+        }
+
+        // ------------------------------------------------------------------------- light
+
+        /// <summary>A texture lying on the ground: a circle seen at a flat angle.</summary>
+        private static void DrawGround(DrawingContext dc, BitmapSource bmp, double x, double y, double radius, double angle, double flat, double opacity)
+        {
+            if (radius <= 1.0) return;
+            double c = Math.Cos(angle) * radius, s = Math.Sin(angle) * radius;
+            DrawSprite(dc, bmp, new Matrix(c, s * flat, -s, c * flat, x, y), opacity);
+        }
+
+        /// <summary>A texture stretched to an upright ellipse.</summary>
+        private static void DrawGlow(DrawingContext dc, BitmapSource bmp, double x, double y, double rx, double ry, double opacity)
+        {
+            DrawSprite(dc, bmp, new Matrix(rx, 0, 0, ry, x, y), opacity);
+        }
+
+        /// <summary>Night blue that hides the desktop and thins out beyond the edge of the screen.</summary>
+        private static Brush Veil(double strength)
+        {
+            RadialGradientBrush dark = new RadialGradientBrush();
+            foreach (double[] stop in new double[][] { new double[] { 0.0, 240 }, new double[] { 0.62, 236 }, new double[] { 0.85, 205 }, new double[] { 1.0, 0 } })
+                dark.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(strength * stop[1]), 9, 12, 20), stop[0]));
+            dark.Freeze();
+            return dark;
+        }
+
+        private void MyriadBackdrop(DrawingContext dc, ArrayAssets assets, double age, double wheel)
+        {
+            Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
+            double H = _screenH, W = _screenW;
+            double veil = Clamp(age / 0.35, 0.0, 1.0) * Clamp((Duration - age) / 1.1, 0.0, 1.0);
+            dc.DrawEllipse(Veil(veil), null, new Point(_cx - _pan, _cy), 1.05 * W, 1.15 * H);
+            double race = Math.Sin(Math.PI * Smooth((age - 11.4) / 2.9));
+            double dive = Math.Sin(Math.PI * Smooth((age - 14.0) / 3.30));
+            double cut = Math.Sin(Math.PI * Smooth((age - 17.05) / 2.6));
+            double storm = 0.58 * Smooth((age - 12.15) / 2.7) * (1.0 - Smooth((age - BurstAt) / 1.7));
+            double pass = Smooth(age / 2.8), arc = Math.Sin(Math.PI * Smooth((age - 3.5) / 4.4));
+            double turn = Math.Sin(Math.PI * Smooth((age - 9.25) / 3.10));
+            double bank = 0.17 * (1.0 - pass) - 0.12 * arc + 0.21 * turn - 0.28 * race + 0.33 * dive - 0.19 * cut;
+            double bankCos = Math.Cos(bank), bankSin = Math.Sin(bank), px = _cx - _pan;
+            double drift = 0.76 * (1.0 - pass) - 0.70 * arc + 0.85 * turn + 0.11 * Math.Sin(age) - 0.91 * race + 0.86 * dive - 0.92 * cut;
+            double altitude = H * (-0.08 * (1.0 - pass) + 0.04 * arc - 0.07 * turn + 0.13 * race + 0.19 * dive - 0.105 * cut);
+            // Reserve the projected height of both corners while the camera banks.
+            double size = Math.Max(1.12 * H + Math.Abs(bankSin) * W + 2.0 * Math.Abs(altitude), 0.68 * W);
+            DrawSprite(dc, assets.Picture("valley"), new Matrix(size * bankCos, size * bankSin, -0.5 * size * bankSin, 0.5 * size * bankCos,
+                px - size * 0.11 * drift, _cy + altitude), veil);
+            double ridge = size * (1.13 + 0.40 * pass + 0.13 * turn);
+            DrawSprite(dc, assets.Picture("cliffs"), new Matrix(ridge * bankCos, ridge * bankSin, -0.5 * ridge * bankSin, 0.5 * ridge * bankCos,
+                px - ridge * 0.26 * drift, _cy + altitude - 0.03 * H), veil);
+            // The sky darkens for the assault. Rock and sky go down together.
+            if (storm > 0.01) dc.DrawEllipse(Veil(veil * storm), null, new Point(px, _cy), 1.05 * W, 1.15 * H);
+            DrawSprite(dc, Clouds(assets, Theme), new Matrix(size * bankCos, size * bankSin, -0.5 * size * bankSin, 0.5 * size * bankCos,
+                px + size * (0.012 * age - 0.14), _cy + altitude), veil * (0.19 + 0.12 * turn));
+
+            BitmapSource rays = assets.Tinted("rays", cPrim, White), goldRays = assets.Tinted("rays", cGold, White);
+            if (wheel > 0.01)
+            {
+                // A new rank lights from its inner rim out to the tips.
+                for (int k = 0; k < 3; k++)
+                {
+                    double begin = k == 0 ? _lock : (k == 1 ? Ring2At : Ring3At);
+                    double t = age - begin;
+                    if (t < 0.0) continue;
+                    double inner = k == 0 ? 335 : (k == 1 ? 860 : 1430);
+                    double depth = k == 0 ? -45 : (k == 1 ? -160 : -320);
+                    double dir = k == 1 ? 1.0 : -1.0;
+                    double r0 = inner + (k == 0 ? 260 : (k == 1 ? 350 : 420)) * EaseOut(t / 1.15);
+                    double glow = Smooth(t / 0.4) * (1.0 - Smooth((age - GatherAt) / 0.66));
+                    DrawPlane(dc, assets.Tinted("corona", k == 1 ? cGold : cPrim, White), r0 / 0.76,
+                        dir * (age * 0.23 + k), depth, glow * (0.50 + 0.40 * Pulse(t, 0.6, 1.0)));
+                    DrawPlane(dc, assets.GroundDisc(Formation, true, Theme), (inner - 35.0) / ArrayAssets.DiscFill,
+                        -dir * 0.19 * t, depth, glow * 0.65);
+                }
+                double burst = Pulse(age, 0.25, 0.7) * 0.7 + Pulse(age, _lock - 0.15, 1.1) + Pulse(age, Ring2At, 1.3) + Pulse(age, Ring3At, 1.5);
+                double reveal = Smooth((age - Ring2At) / 2.1) * (1.0 - Smooth((age - GatherAt) / 0.8));
+                DrawGlow(dc, assets.Tinted("mist", cGold, cGold), _cx - _pan + 0.2 * W, _cy + 0.15 * H, 0.81 * W, 0.42 * H, wheel * 0.15);
+                DrawGround(dc, goldRays, _cx, _cy, 0.96 * H, -age * 0.12, 1.0, reveal * 0.46);
+                DrawPlane(dc, rays, 1400.0, age * 0.10, WheelZ, wheel * Clamp(0.5 * burst, 0.0, 0.6));
+                DrawPlane(dc, goldRays, 1150.0, -age * 0.17 + 0.5, WheelZ, wheel * Clamp(0.6 * burst, 0.0, 0.7));
+            }
+            DrawShock(dc, assets, (age - _lock + 0.05) / 0.9, 1100.0, cGold, 0.9);
+            DrawShock(dc, assets, (age - Ring2At - 0.35) / 0.9, 1700.0, cGold, 0.8);
+            DrawShock(dc, assets, (age - Ring3At - 0.45) / 1.0, 2500.0, cPrim, 0.9);
+
+            // Rings of light spin faster as the vortex closes.
+            double pull = Smooth((age - GatherAt) / 0.8) * (1.0 - Smooth((age - ForgeAt - 0.45) / 0.5));
+            if (pull > 0.01)
+            {
+                double shrink = 1.0 - 0.6 * Smooth((age - GatherAt) / 2.8), s = age - GatherAt;
+                BitmapSource arcs = assets.Tinted("dageng_arcs", cPrim, White), goldArcs = assets.Tinted("dageng_arcs", cGold, White);
+                DrawGround(dc, arcs, _cx, _cy, 0.90 * H * shrink, s * (1.5 + s), 1.0, pull * 0.55);
+                DrawGround(dc, goldArcs, _cx, _cy, 0.62 * H * shrink, -s * (2.0 + 1.2 * s), 1.0, pull * 0.65);
+                DrawGlow(dc, assets.Tinted("mist", cPrim, cPrim), _cx, _cy, 0.75 * H * shrink, 0.75 * H * shrink, pull * 0.5);
+            }
+
+            if (age < ChaseAt) return;
+            double dt = age - BurstAt;
+            double show = Smooth((age - ChaseAt) / 0.47) * (1.0 - Smooth(dt / 0.45));
+            double flare = Pulse(age, ImpactAt, 0.9);
+            double sizeOfRing = _radius * (1.61 + 0.31 * flare);
+            DrawGlow(dc, assets.Tinted("mist", cPrim, cPrim), _targetX, _targetY, 4 * _radius, 3 * _radius, 0.32 * show);
+            DrawGround(dc, assets.Tinted("corona", cGold, White), _targetX, _targetY, sizeOfRing, -0.42 * age, 1.0, show);
+            DrawGround(dc, assets.GroundDisc(Formation, true, Theme), _targetX, _targetY, sizeOfRing * 0.96, age * 0.5, 1.0, 0.80 * show);
+            DrawGround(dc, goldRays, _targetX, _targetY, 0.87 * H, 0.12 * age, 1.0, show * (0.10 + 0.5 * flare));
+            if (dt > 0.0)
+            {
+                double front = EaseOut(dt / 1.34), fade = 1.0 - Smooth(dt / 1.4);
+                DrawGround(dc, assets.Tinted("corona", cGold, White), _targetX, _targetY, (0.15 + 1.38 * front) * H, -dt, 1.0, fade);
+                DrawGround(dc, rays, _targetX, _targetY, 1.45 * H, 0.10 * dt, 1.0, 0.30 * fade);
+            }
+        }
+
+        private void MyriadForeground(DrawingContext dc, ArrayAssets assets, double age, double wheel, double energy)
+        {
+            Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
+            double H = _screenH, W = _screenW;
+            BitmapSource core = assets.Tinted("core", cPrim, White), goldCore = assets.Tinted("core", cGold, White);
+            BitmapSource streak = assets.Tinted("streak", cPrim, White), goldStreak = assets.Tinted("streak", cGold, White);
+
+            if (wheel > 0.01)
+            {
+                double hx = 0.0, hy = 0.0, hz = WheelZ, px, py;
+                Rotate(ref hx, ref hy, ref hz);
+                Project(hx, hy, hz, out px, out py);
+                double star = wheel * (1.0 - 0.84 * Smooth((age - _lock - 0.2) / 1.0));
+                DrawFlare(dc, core, px, py, 130.0 * (0.6 + 0.4 * energy), 0.0, star * 0.60);
+                DrawFlare(dc, assets.Tinted("spark", cGold, White), px, py, 110.0 * (0.6 + 0.4 * energy), age * 0.3, star);
+                DrawMotes(dc, assets, age, wheel, 0.0, cPrim, cGold);
+            }
+            double sparks = Clamp((age - _lock + 0.1) / 0.3, 0.0, 1.0) * (1.0 - Smooth((age - GatherAt) / 0.5));
+            if (sparks > 0.02) DrawLightning(dc, assets, age, sparks, 0.0, cGold);
+
+            // The swords melt into one point of light.
+            double gather = Smooth((age - GatherAt - 0.7) / 1.8) * (1.0 - Smooth((age - ForgeAt - 0.1) / 0.6));
+            if (gather > 0.01)
+            {
+                double r = (0.08 + 0.18 * gather) * H * (1.0 + 0.06 * Math.Sin(age * 31.0));
+                DrawGlow(dc, core, _cx, _cy - 0.02 * H, r, r, gather);
+                DrawGlow(dc, goldCore, _cx, _cy - 0.02 * H, r * 0.5, r * 0.5, gather);
+                DrawGround(dc, assets.Tinted("spark", cGold, White), _cx, _cy - 0.02 * H, r * 1.4, age * 0.7, 1.0, gather * 0.9);
+            }
+            if (age >= ChaseAt)
+            {
+                double dt = age - BurstAt, hit = Pulse(age, ImpactAt, 0.44), flashAtTip = Pulse(age, BurstAt, 0.32);
+                double charge = Smooth((age - 13.35) / 3.10) * (1 - Smooth(dt / 0.43));
+                BitmapSource[] bolts = assets.Bolts(cGold);
+                if (charge > 0.0 && bolts != null)
+                {
+                    for (int b = 0; b < 14; b++)
+                    {
+                        double phase = 4.0 * age + b * 0.59;
+                        int k = HashInt((int)phase * 157 + b * 839);
+                        double ang = k * 0.024, r = _radius * (1.3 + k % 173 / 51.0);
+                        double dx = Math.Cos(ang), dy = Math.Sin(ang);
+                        double x = _targetX + _radius * dx, y = _targetY + _radius * dy;
+                        DrawBeam(dc, bolts[(k / 7) % bolts.Length], _targetX + r * dx, _targetY + r * dy, x, y, 0.04 * H, charge * (1 - phase % 1.0));
+                        DrawGlow(dc, goldCore, x, y, H * 0.053, H * 0.053, charge * (1 - phase % 1.0));
+                    }
+                }
+                double crack = Smooth((age - 16.44) / 0.65) * (1.0 - Smooth(dt / 0.14));
+                if (crack > 0 && bolts != null)
+                {
+                    for (int b = 0; b < 9; b++)
+                    {
+                        double a = 2.4 * b + 0.26 * (age - 14.3);
+                        double r = _radius * (1.0 - 0.8 * Smooth(crack * (1.0 + 0.31 * Math.Sin(b))));
+                        DrawBeam(dc, bolts[b % bolts.Length], _targetX + _radius * Math.Cos(a), _targetY + _radius * Math.Sin(a),
+                            _targetX + r * Math.Cos(a + 0.35), _targetY + r * Math.Sin(a + 0.35), _radius * 0.15, crack * 0.9);
+                    }
+                }
+                DrawGlow(dc, goldCore, _targetX, _targetY, 0.65 * H, 0.65 * H, hit * 0.78 + flashAtTip);
+                if (dt >= 0.0)
+                {
+                    double cut = 1.0 - Smooth(dt / 1.67);
+                    double l = W * 0.95, slope = 0.32;
+                    for (int sign = -1; sign <= 1; sign += 2)
+                    {
+                        double dx = l * sign;
+                        DrawBeam(dc, streak, _targetX + dx, _targetY - slope * dx, _targetX, _targetY, 0.155 * H * cut * cut, cut);
+                        DrawBeam(dc, goldStreak, _targetX + dx, _targetY - slope * dx, _targetX, _targetY, 0.025 * H * cut, cut);
+                    }
+                    DrawGlow(dc, core, _targetX, _targetY, 0.98 * H, 0.98 * H, flashAtTip);
+                    DrawGlow(dc, goldCore, _targetX, _targetY, 0.85 * H, 0.08 * H, cut * 0.53);
+                }
+            }
+            DrawPetals(dc, assets, age, Clamp(age / 0.5, 0.0, 1.0) * Clamp((Duration - age) / 1.2, 0.0, 1.0));
+
+            // Flashes of the earlier acts.
+            double flash = 0.30 * Pulse(age, 0.12, 0.35) + 0.38 * Pulse(age, _lock - 0.05, 0.50) + 0.22 * Pulse(age, Ring2At + 0.3, 0.45)
+                + 0.28 * Pulse(age, Ring3At + 0.4, 0.55);
+            if (flash > 0.02)
+            {
+                DrawFlare(dc, core, _cx, _cy, 1250.0, 0.0, Clamp(flash, 0.0, 1.0));
+                DrawGlow(dc, goldCore, _cx, _cy, 0.7 * H, 0.7 * H, Clamp(flash * 0.8, 0.0, 1.0));
+            }
+        }
+
     }
 
 #if !MAC
@@ -3150,7 +4318,7 @@ namespace FlyingSwordTrail
         private Forms.ToolStripMenuItem _miSize48, _miSize64, _miSize96, _miSize128;
         private Forms.ToolStripMenuItem _miCircleEnable;
         private Forms.ToolStripMenuItem _miCircleRequireCtrl;
-        private Forms.ToolStripMenuItem _miArrBagua, _miArrFive, _miArrCrown;
+        private Forms.ToolStripMenuItem _miArrBagua, _miArrFive, _miArrCrown, _miArrMyriad;
         private readonly Dictionary<string, Forms.ToolStripMenuItem> _styleItems = new Dictionary<string, Forms.ToolStripMenuItem>();
         private Forms.ToolStripMenuItem _miStartup;
 
@@ -3207,7 +4375,7 @@ namespace FlyingSwordTrail
                     if (key == null) return;
                     _engine.Mode = (TrailMode)ReadSetting(key, "TrailMode", 2, (int)_engine.Mode);
                     _engine.LengthPreset = (TrailLengthPreset)ReadSetting(key, "TrailLength", 2, (int)_engine.LengthPreset);
-                    ArrayFormation formation = (ArrayFormation)ReadSetting(key, "ArrayFormation", 2, (int)_engine.SelectedFormation);
+                    ArrayFormation formation = (ArrayFormation)ReadSetting(key, "ArrayFormation", 3, (int)_engine.SelectedFormation);
                     if (formation != _engine.SelectedFormation) _engine.SelectedFormation = formation;
                     _engine.ClickRippleEnabled = ReadSetting(key, "ClickRipple", 1, 1) == 1;
                     _engine.CircleDetector.Enabled = ReadSetting(key, "CircleGesture", 1, 1) == 1;
@@ -3461,12 +4629,15 @@ namespace FlyingSwordTrail
             _miArrBagua = new Forms.ToolStripMenuItem("八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)");
             _miArrFive = new Forms.ToolStripMenuItem("五行圣剑大阵 (50剑 · 五芒阵盘五剑齐聚)");
             _miArrCrown = new Forms.ToolStripMenuItem("大庚剑阵 · 凡人72剑 (青竹蜂云剑+辟邪金雷+落花)");
+            _miArrMyriad = new Forms.ToolStripMenuItem("万剑归宗 · 长版 21 秒（三重剑轮 · 天剑破阵）");
             _miArrBagua.Click += delegate { _engine.SelectedFormation = ArrayFormation.BaguaTiangang; SaveSettings(); UpdateMenuChecks(); };
             _miArrFive.Click += delegate { _engine.SelectedFormation = ArrayFormation.FiveElements; SaveSettings(); UpdateMenuChecks(); };
             _miArrCrown.Click += delegate { _engine.SelectedFormation = ArrayFormation.HeavenCrown; SaveSettings(); UpdateMenuChecks(); };
             miArray.DropDownItems.Add(_miArrBagua);
             miArray.DropDownItems.Add(_miArrFive);
             miArray.DropDownItems.Add(_miArrCrown);
+            _miArrMyriad.Click += delegate { _engine.SelectedFormation = ArrayFormation.MyriadSwords; SaveSettings(); UpdateMenuChecks(); };
+            miArray.DropDownItems.Add(_miArrMyriad);
             menu.Items.Add(miArray);
 
             menu.Items.Add(new Forms.ToolStripSeparator());
@@ -3696,6 +4867,7 @@ namespace FlyingSwordTrail
             _miArrBagua.Checked = (_engine.SelectedFormation == ArrayFormation.BaguaTiangang);
             _miArrFive.Checked = (_engine.SelectedFormation == ArrayFormation.FiveElements);
             _miArrCrown.Checked = (_engine.SelectedFormation == ArrayFormation.HeavenCrown);
+            _miArrMyriad.Checked = (_engine.SelectedFormation == ArrayFormation.MyriadSwords);
 
             foreach (KeyValuePair<string, Forms.ToolStripMenuItem> kv in _styleItems)
             {

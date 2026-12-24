@@ -23,6 +23,7 @@ namespace FlyingSwordTrail
         public static int Size = 64;
         public static bool SwordPointer = true;
         public static bool RequireCtrl = false;
+        public static ArrayFormation Formation = ArrayFormation.HeavenCrown;
 
         private static string FilePath
         {
@@ -38,6 +39,8 @@ namespace FlyingSwordTrail
                 if (v.Length > 1) Size = Math.Clamp(int.Parse(v[1]), 24, 256);
                 if (v.Length > 2) SwordPointer = v[2] == "1";
                 if (v.Length > 3) RequireCtrl = v[3] == "1";
+                ArrayFormation formation;
+                if (v.Length > 4 && Enum.TryParse(v[4], out formation) && Enum.IsDefined(formation)) Formation = formation;
             }
             catch { } // missing or damaged: keep the defaults
         }
@@ -45,7 +48,7 @@ namespace FlyingSwordTrail
         public static void Save()
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-            File.WriteAllLines(FilePath, new string[] { Style, Size.ToString(), SwordPointer ? "1" : "0", RequireCtrl ? "1" : "0" });
+            File.WriteAllLines(FilePath, new string[] { Style, Size.ToString(), SwordPointer ? "1" : "0", RequireCtrl ? "1" : "0", Formation.ToString() });
         }
     }
 
@@ -241,6 +244,7 @@ namespace FlyingSwordTrail
             Desktop.PreventAppNap(true);
             _engine = new SwordTrailEngine(Program.BaseDir);
             _engine.CircleDetector.RequireCtrl = Settings.RequireCtrl;
+            if (Settings.Formation != _engine.SelectedFormation) _engine.SelectedFormation = Settings.Formation;
             _leftPresses = Desktop.Presses(true);
             _rightPresses = Desktop.Presses(false);
             SetupWindows();
@@ -474,6 +478,7 @@ namespace FlyingSwordTrail
             AddFormation(array, "八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)", ArrayFormation.BaguaTiangang);
             AddFormation(array, "五行圣剑大阵 (50剑 · 五芒阵盘五剑齐聚)", ArrayFormation.FiveElements);
             AddFormation(array, "大庚剑阵 · 凡人72剑 (青竹蜂云剑+辟邪金雷+落花)", ArrayFormation.HeavenCrown);
+            AddFormation(array, "万剑归宗 · 长版 21 秒（三重剑轮 · 天剑破阵）", ArrayFormation.MyriadSwords);
             menu.Add(new NativeMenuItemSeparator());
 
             NativeMenu mode = Sub(menu, "剑尾模式");
@@ -504,7 +509,11 @@ namespace FlyingSwordTrail
 
         private void AddFormation(NativeMenu m, string text, ArrayFormation f)
         {
-            Item(m, text, delegate { _engine.SelectedFormation = f; }, delegate { return _engine.SelectedFormation == f; });
+            Item(m, text, delegate
+            {
+                _engine.SelectedFormation = Settings.Formation = f;
+                Settings.Save();
+            }, delegate { return _engine.SelectedFormation == f; });
         }
 
         private void AddMode(NativeMenu m, string text, TrailMode mode)
