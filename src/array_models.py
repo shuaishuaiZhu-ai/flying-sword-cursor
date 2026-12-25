@@ -45,7 +45,7 @@ def reset(width, height, samples):
     sc.render.image_settings.color_mode = "RGBA"
     sc.render.image_settings.color_depth = "32"
     sc.render.threads_mode = "FIXED"
-    sc.render.threads = int(os.environ.get("ARRAY_THREADS", "32"))
+    sc.render.threads = int(os.environ.get("ARRAY_THREADS") or os.cpu_count() or 4)
     root = bpy.data.objects.new("root", None)
     sc.collection.objects.link(root)
     return sc, root
@@ -920,7 +920,7 @@ def sword_job(style, big, view, scale=1.0, samples=256):
     save(sc, "%s_%s_%d" % ("giant" if big else "sword", style, view))
 
 
-# ---------------------------------------------------------------- cast plates and crystal
+# ---------------------------------------------------------------- wheel rims
 
 def plate_job(name, samples=96):
     """Neutral cast metal from the height map <work folder>/<name>_height.npy. Empty where the height is negative.
@@ -949,71 +949,7 @@ def plate_job(name, samples=96):
     me.materials.append(m.done())
     sc.collection.objects.link(bpy.data.objects.new("plate", me))
     camera(sc, 0, 2.0, 9.0)
-    name = "plate_" + name
-    if nx > 2 * ny:     # a long strip needs the same reflections from end to end
-        sc.camera.data.type = "ORTHO"
-        sc.camera.data.ortho_scale = 2.0
-    save(sc, name)
-
-
-def facet_job(index, samples=192):
-    """A triangular plate of dark crystal, cut on top and shot through with cracks.
-    Its corners touch the top middle, the lower left and the lower right of the picture."""
-    sc, root = reset(320, 320, samples)
-    studio(sc, (0.02, 0.05, 0.12))
-    rng = np.random.RandomState(50 + index)
-    corner = np.array([[0.0, 1.0], [-1.0, -1.0], [1.0, -1.0]])
-    mid = corner.mean(0)
-    # A bevel around a table that is split again and again into cuts of different tilt.
-    table = mid + (corner - mid) * rng.uniform(0.76, 0.86, (3, 1))
-    v = [(*q, 0.0) for q in corner] + [(*q, rng.uniform(0.10, 0.16)) for q in table]
-    f = []
-    for i in range(3):
-        j = (i + 1) % 3
-        f.append((i, j, 3 + j, 3 + i))
-
-    def cut(a, b, c, depth):
-        if depth == 0:
-            f.append((a, b, c))
-            return
-        w = rng.dirichlet((6, 6, 6))
-        v.append(tuple(np.array([v[a], v[b], v[c]]).T @ w + [0, 0, rng.uniform(-0.03, 0.09) * depth]))
-        n = len(v) - 1
-        cut(a, b, n, depth - 1)
-        cut(b, c, n, depth - 1)
-        cut(c, a, n, depth - 1)
-
-    cut(3, 4, 5, 2)
-    m = Mat("crystal", rgb(8, 22, 74), rough=0.06, IOR=2.2, Coat_Weight=1.0, Coat_Roughness=0.02, Metallic=0.55)
-    c = m.node("ShaderNodeTexCoord")
-    vor = m.node("ShaderNodeTexVoronoi", feature="DISTANCE_TO_EDGE", Scale=0.13, Randomness=1.0)
-    off = m.node("ShaderNodeMapping")
-    off.inputs["Location"].default_value = (3.1 * index, 1.7 * index, 0)
-    m.link(c.outputs["Object"], off.inputs["Vector"])
-    m.link(off.outputs["Vector"], vor.inputs["Vector"])
-    crack = m.ramp(vor.outputs["Distance"], (0.0, 1.0), (0.006, 0.45), (0.035, 0.0))
-    cloud = m.ramp(m.noise(0.16, 9.0, distortion=1.5), (0.40, 0.0), (0.78, 1.0))
-    m.color = m.mix(cloud, m.color, rgb(40, 104, 210))
-    glow = m.math("ADD", m.math("MULTIPLY", crack, 0.9), m.math("MULTIPLY", cloud, 0.10))
-    m.emit(rgb(96, 190, 255), glow)
-    add_mesh(root, "facet", np.array(v) * S, f, m.done(), 1.0)
-    # A seam of light runs along the outline.
-    seam = Mat("seam", (0, 0, 0, 1))
-    seam.emit(rgb(130, 215, 255), 3.0)
-    cu = bpy.data.curves.new("seam", "CURVE")
-    cu.dimensions = "3D"
-    cu.bevel_depth = 0.022 * S
-    cu.materials.append(seam.done())
-    sp = cu.splines.new("POLY")
-    sp.points.add(2)
-    sp.use_cyclic_u = True
-    for p, q in zip(sp.points, corner):
-        p.co = (*(mid + (q - mid) * 0.975) * S, 0.02 * S, 1)
-    ob = bpy.data.objects.new("seam", cu)
-    sc.collection.objects.link(ob)
-    ob.parent = root
-    camera(sc, 0, 2.0 * S, 9.0 * S)
-    save(sc, "facet_%d" % index)
+    save(sc, "plate_" + name)
 
 
 # ---------------------------------------------------------------- landscape
@@ -1250,8 +1186,6 @@ def main(argv):
             sword_job(a[0], kind == "giant", int(a[1]), *[float(v) if "." in v else int(v) for v in a[2:]])
         elif kind == "plate":
             plate_job(a[0], *[int(v) for v in a[1:]])
-        elif kind == "facet":
-            facet_job(int(a[0]), *[int(v) for v in a[1:]])
         elif kind == "land":
             land_job(a[0], a[1], *[float(v) if "." in v else int(v) for v in a[2:]])
 

@@ -7,13 +7,12 @@ effects/dageng_{rim,ring}.png   shaded solids: gray is the light on the surface,
 effects/giant_<key>.png         views of the giant sword of the long formation, rolled from its face to its edge
 effects/giant_<key>_halo.png    light around it
 effects/{valley,cliffs}.png     two landscape layers for the long formation
-effects/armillary.png           wide and narrow face of the gold rings around the crystal
-effects/crystal.png             FACETS cuts of the crystal plates
 effects/petals.png              one row of PETAL_FRAMES tumbling petals
 
-The swords, rings, crystal and mountains are 3D models in array_models.py. Baking them needs Blender, see render_models.
+Blender renders the swords, wheel rims and mountains from array_models.py.
+orrery_models.py and sky_models.py bake the second half of the long formation.
 
-FlyingSwordTrail.cs hardcodes ROLL_FRAMES, LEVELS, HALF_WIDTH, GIANT_FRAMES, PETAL_FRAMES, BOLT_ROWS, FACETS, BAND_ROWS and DISC_FILL.
+FlyingSwordTrail.cs hardcodes ROLL_FRAMES, LEVELS, HALF_WIDTH, GIANT_FRAMES, PETAL_FRAMES, BOLT_ROWS and DISC_FILL.
 array_models.py repeats the sizes of the views. Change all sides together.
 """
 import math
@@ -33,6 +32,7 @@ CURSORS_ROOT = os.path.join(BASE_DIR, "cursors")
 EFFECTS_DIR = os.path.join(BASE_DIR, "effects")
 PREVIEW_DIR = os.path.join(BASE_DIR, "preview")
 
+THREADS = int(os.environ.get("ARRAY_THREADS") or os.cpu_count() or 4)
 ROLL_FRAMES = 16
 FRAME_H = 720
 LEVELS = (720, 540, 400, 300, 220, 160)  # frame heights. WPF has no mipmaps, so small swords would flicker.
@@ -41,7 +41,6 @@ GIANT_FRAMES = 9
 GIANT_H = 1200        # keep the blade sharp during the final charge
 GIANT_PAD = 96        # room for its halo
 BOLT_ROWS = 8
-FACETS = 4            # cuts of the crystal plates
 DISC_FILL = 0.94      # the rest is margin for the glow of the outermost ring
 LANCZOS = Image.Resampling.LANCZOS
 
@@ -569,7 +568,7 @@ def sky_rows(job):
 
 def make_valley(folder, w=1920, h=960):
     """valley.png: sky and distant range. cliffs.png: the near spires, which move faster."""
-    with ProcessPoolExecutor(max_workers=min(32, os.cpu_count() or 4)) as ex:
+    with ProcessPoolExecutor(max_workers=min(32, THREADS)) as ex:
         rows = np.array_split(np.arange(h), 64)
         picture = np.concatenate(list(ex.map(sky_rows, [(w, h, r) for r in rows])))
     d = view_rays(w, h, np.arange(h))
@@ -739,41 +738,6 @@ def ring_height(n=1536):
     return np.where(np.abs(q) < 1, 0.0215 * np.sqrt(np.clip(1 - q * q, 0, 1)) * (0.62 + 0.38 * strands ** 0.6), -1.0).astype(np.float32)
 
 
-BAND_W, BAND_ROWS = 2048, (112, 48)     # the wide and the narrow face of an armillary ring. BandSplit in FlyingSwordTrail.cs.
-
-
-def band_height():
-    """Height map of the armillary rings, laid flat. One copy covers half a ring."""
-    w, h = BAND_W, sum(BAND_ROWS)
-    k = 2
-    im = Image.new("L", (w * k, h * k), 0)
-    d = ImageDraw.Draw(im)
-    a, b = BAND_ROWS[0] * k, h * k
-    for y0, y1 in ((1, 9), (a - 9, a - 1), (a + 1, a + 7), (b - 7, b - 1)):
-        d.rectangle((0, y0 * 1, w * k, y1 * 1), fill=255)
-    for y in (30, a - 30):
-        d.rectangle((0, y - 2, w * k, y + 2), fill=255)
-    for i in range(180):            # degrees on the edges of the wide face and along the narrow one
-        x = (i + 0.5) * w * k / 180
-        long_ = i % 5 == 0
-        d.rectangle((x - 3, 12, x + 3, 27 if long_ else 20), fill=255)
-        d.rectangle((x - 3, a - (27 if long_ else 20), x + 3, a - 12), fill=255)
-        if i % 3 == 0:
-            q = 9 if i % 15 else 20
-            y = (a + b) / 2
-            d.polygon([(x - q, y), (x, y - q), (x + q, y), (x, y + q)], fill=255)
-    font = sword_model.cjk_font(66)
-    chars = "天乾地坤子丑寅卯辰巳午未申酉戌亥日月星辰風雷水火"
-    for i, ch in enumerate(chars if font else ""):
-        d.text(((i + 0.5) * w * k / len(chars), a / 2), ch, font=font, fill=255, anchor="mm")
-        x = i * w * k / len(chars)
-        d.ellipse((x - 8, a / 2 - 8, x + 8, a / 2 + 8), fill=255)
-    m = np.asarray(im) > 127
-    relief = rounded(m, 6)
-    relief = relief.reshape(h, k, w, k).mean((1, 3))
-    return (0.05 + 0.055 * relief).astype(np.float32)
-
-
 def solid_from_model(folder, name, view, middle=0.40):
     """Gray version of a cast plate for ArrayAssets.Solid: about 0.4 shows the pure colour, 1 is white."""
     a = np.load(os.path.join(folder, name + ".npy"))
@@ -789,25 +753,13 @@ def solid_from_model(folder, name, view, middle=0.40):
 
 
 def make_cast(folder):
-    """Rims of the wheel, bands of the armillary sphere, plates of its crystal."""
+    """Cast rims of the sword wheel."""
     save_solid("dageng_rim.png", *solid_from_model(folder, "plate_rim", (1024, 1024), 0.34))
     lum, alpha = solid_from_model(folder, "plate_ring", (1024, 1024), 0.46)
     x, y = grid(1024)
     r = np.hypot(x, y) / DISC_FILL
     groove = np.clip((0.0300 - np.abs(r - 0.965)) * 1024 * DISC_FILL / 2, 0, 1) * 0.8       # a dark line on each side
     save_solid("dageng_ring.png", lum * alpha + 0.02 * (1 - alpha), np.maximum(alpha, groove))
-    save_solid("armillary.png", *solid_from_model(folder, "plate_band", (BAND_W, sum(BAND_ROWS)), 0.58))
-    sheet = Image.new("RGBA", (256 * FACETS, 256))
-    for i in range(FACETS):
-        a = np.load(os.path.join(folder, f"facet_{i}.npy"))
-        alpha = np.clip(a[..., 3:], 0, 1)
-        rgb = sword_model.tonemap(a[..., :3] / np.maximum(alpha, 1e-3) * 1.1)
-        # Thin in the middle, so the light of the core shines through.
-        lum = rgb.max(-1, keepdims=True)
-        im = np.dstack([rgb, alpha * np.clip(0.70 + 0.60 * lum, 0, 1)])
-        im = Image.fromarray((im * 255 + 0.5).astype(np.uint8), "RGBA")
-        sheet.paste(im.convert("RGBa").resize((256, 256), LANCZOS).convert("RGBA"), (i * 256, 0))
-    sheet.save(os.path.join(EFFECTS_DIR, "crystal.png"), optimize=True)
 
 
 def make_wheel():
@@ -984,18 +936,20 @@ def render_models(folder):
         raise SystemExit("Blender 4.5 or later is needed for the models. Put it on the PATH or set BLENDER.")
     for style, draw in ENGRAVINGS.items():
         draw().save(folder, "engrave_" + style)
-    for name, height in (("rim", rim_height), ("ring", ring_height), ("band", band_height)):
+    for name, height in (("rim", rim_height), ("ring", ring_height)):
         np.save(os.path.join(folder, name + "_height.npy"), height())
     jobs = [f"land:{layer}:{what}" for layer in ("far", "near") for what in ("lit", "place")]
     jobs += [f"giant:{s}:{i}" for s in ("shuanghua", "qingming", "chixiao", "zidian", "xuanyuan") for i in range(GIANT_FRAMES)]
-    jobs += [f"plate:{n}" for n in ("rim", "ring", "band")] + [f"facet:{i}" for i in range(FACETS)]
+    jobs += ["plate:rim", "plate:ring"]
     jobs += [f"sword:{s}:{i}" for s in sword_model.STYLES for i in range(ROLL_FRAMES)]
     script = os.path.join(BASE_DIR, "src", "array_models.py")
-    count = max(1, (os.cpu_count() or 4) // 16)
-    env = dict(os.environ, ARRAY_THREADS=str(max(1, (os.cpu_count() or 4) // count)))
+    count = max(1, THREADS // 16)
+    per_job = str(THREADS // count)
+    env = dict(os.environ, ARRAY_THREADS=per_job)
 
     def run(job):
-        done = subprocess.run([blender, "-b", "--factory-startup", "--python-exit-code", "3", "--python", script, "--", folder, job],
+        done = subprocess.run([blender, "-b", "--factory-startup", "-t", per_job,
+                               "--python-exit-code", "3", "--python", script, "--", folder, job],
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if done.returncode or not os.path.exists(os.path.join(folder, job.replace(":", "_") + ".npy")):
             raise RuntimeError(job + "\n" + done.stdout[-3000:])

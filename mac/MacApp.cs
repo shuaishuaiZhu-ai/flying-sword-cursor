@@ -97,7 +97,11 @@ namespace FlyingSwordTrail
             public void Render(ImmediateDrawingContext ctx)
             {
                 ISkiaSharpApiLeaseFeature skia = ctx.TryGetFeature<ISkiaSharpApiLeaseFeature>();
-                using (ISkiaSharpApiLease lease = skia.Lease()) lease.SkCanvas.DrawPicture(_p);
+                using (ISkiaSharpApiLease lease = skia.Lease())
+                {
+                    lease.SkCanvas.DrawPicture(_p);
+                    if (lease.GrContext != null) lease.GrContext.PurgeUnusedResources(10000);
+                }
             }
         }
     }
@@ -478,7 +482,7 @@ namespace FlyingSwordTrail
             AddFormation(array, "八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)", ArrayFormation.BaguaTiangang);
             AddFormation(array, "五行圣剑大阵 (50剑 · 五芒阵盘五剑齐聚)", ArrayFormation.FiveElements);
             AddFormation(array, "大庚剑阵 · 凡人72剑 (青竹蜂云剑+辟邪金雷+落花)", ArrayFormation.HeavenCrown);
-            AddFormation(array, "万剑归宗 · 长版 21 秒（三重剑轮 · 天剑破阵）", ArrayFormation.MyriadSwords);
+            AddFormation(array, "万剑归宗 · 长版 26 秒（三重剑轮 · 天剑破阵）", ArrayFormation.MyriadSwords);
             menu.Add(new NativeMenuItemSeparator());
 
             NativeMenu mode = Sub(menu, "剑尾模式");
@@ -653,6 +657,8 @@ namespace FlyingSwordTrail
             return AppBuilder.Configure<MacApp>()
                 .UseAvaloniaNative()
                 .UseSkia()
+                // A single formation frame can use over 100 MiB of textures.
+                .With(new SkiaOptions { MaxGpuResourceSizeBytes = 512L * 1024 * 1024 })
                 .UseHarfBuzz()
                 // No Dock icon. The menu bar item is the whole user interface.
                 .With(new MacOSPlatformOptions { ShowInDock = false });

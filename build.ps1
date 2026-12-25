@@ -12,8 +12,13 @@ if (-not $SkipCursors) {
     python "$proj\src\generate_swords.py"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "[2/4] Rendering 3D models, array discs and petals (needs Blender 4.5, takes about an hour on 8 cores)..."
+    Write-Host "[2/4] Baking sword arrays, the orrery and sky effects (Blender 4.5 with OpenVDB, g++ with OpenMP, CJK font)..."
+    Write-Host "      Estimated total for all three generators on 8 CPU cores is 2-3 hours."
     python "$proj\src\generate_array_assets.py"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    python "$proj\src\orrery_models.py"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    python "$proj\src\sky_models.py"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -29,7 +34,8 @@ $source = @(
     "/reference:System.Drawing.dll",
     "/reference:System.IO.Compression.dll",
     "/reference:System.Web.Extensions.dll",
-    "$proj\src\FlyingSwordTrail.cs"
+    "$proj\src\FlyingSwordTrail.cs",
+    "$proj\src\HeavenFinale.cs"
 )
 
 Write-Host "[3/4] Compiling FlyingSwordTrail.exe (.NET Framework 4.8 WPF)..."
@@ -43,9 +49,9 @@ if (Test-Path $assets) { Remove-Item $assets }
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::Open($assets, "Create")
 try {
-    # The skipped PNGs are only used by the README and the generators.
+    # The final sword lands on the cursor using cursor_160.png from each theme.
     Get-ChildItem "$proj\cursors", "$proj\large", "$proj\effects" -Recurse -File |
-        Where-Object { $_.Name -notlike "preview_*" -and $_.Name -ne "cursor_160.png" } |
+        Where-Object { $_.Name -notlike "preview_*" } |
         ForEach-Object {
             $name = $_.FullName.Substring($proj.Length + 1).Replace("\", "/")
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $name)

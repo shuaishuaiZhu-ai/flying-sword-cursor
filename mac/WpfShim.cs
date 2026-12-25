@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using SkiaSharp;
 
 namespace System.Windows
@@ -312,25 +313,35 @@ namespace System.Windows.Media.Imaging
             return new SKImageInfo(w, h, SKColorType.Bgra8888, f == PixelFormat.Bgra32 ? SKAlphaType.Unpremul : SKAlphaType.Premul);
         }
 
+        // A private mapping returns the pages to the OS instead of retaining several themes in the native heap.
+        protected static SKData Raster(int bytes)
+        {
+            if (bytes < 262144) return SKData.Create(bytes);
+            using (var file = MemoryMappedFile.CreateNew(null, bytes))
+            {
+                var view = file.CreateViewAccessor(0, bytes);
+                return SKData.Create(view.SafeMemoryMappedViewHandle.DangerousGetHandle(), bytes,
+                    delegate(IntPtr data, object owner) { ((MemoryMappedViewAccessor)owner).Dispose(); }, view);
+            }
+        }
+
         public static unsafe BitmapSource Create(int w, int h, double dpiX, double dpiY, PixelFormat format, object palette, Array pixels, int stride)
         {
             System.Runtime.InteropServices.GCHandle pin = System.Runtime.InteropServices.GCHandle.Alloc(pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
             try
             {
-                SKImage img = SKImage.FromPixelCopy(Info(w, h, format), pin.AddrOfPinnedObject(), stride);
-                if (format == PixelFormat.Bgra32)
+                // Release large rasters with their last Skia reference, even when a picture outlives a theme.
+                var info = Info(w, h, format == PixelFormat.Bgra32 ? PixelFormat.Pbgra32 : format);
+                using (var storage = Raster(stride * h))
                 {
-                    // Filtering straight alpha leaves dark or coloured fringes. WPF also filters premultiplied pixels.
-                    byte[] pre = new byte[w * h * 4];
-                    SKImageInfo info = Info(w, h, PixelFormat.Pbgra32);
-                    fixed (byte* p = pre)
+                    if (format == PixelFormat.Bgra32)
                     {
-                        img.ReadPixels(info, (IntPtr)p, w * 4, 0, 0);
-                        img.Dispose();
-                        img = SKImage.FromPixelCopy(info, (IntPtr)p, w * 4);
+                        using (var source = new SKPixmap(Info(w, h, format), pin.AddrOfPinnedObject(), stride))
+                            if (!source.ReadPixels(info, storage.Data, stride)) throw new InvalidOperationException();
                     }
+                    else Buffer.MemoryCopy((void*)pin.AddrOfPinnedObject(), (void*)storage.Data, storage.Size, storage.Size);
+                    return new BitmapSource { Image = SKImage.FromPixels(info, storage, stride), Format = format };
                 }
-                return new BitmapSource { Image = img, Format = format };
             }
             finally { pin.Free(); }
         }
@@ -348,10 +359,11 @@ namespace System.Windows.Media.Imaging
 
     public enum BitmapCacheOption { OnLoad }
 
-    /// <summary>A PNG file, always decoded to Bgra32.</summary>
+    // Keep monochrome masks in a single channel until tinting.
     public class BitmapImage : BitmapSource
     {
         public Uri UriSource;
+        internal bool Mask;
         public BitmapCacheOption CacheOption;
         public void BeginInit() { }
         public void EndInit()
@@ -359,13 +371,15 @@ namespace System.Windows.Media.Imaging
             using (SKCodec codec = SKCodec.Create(UriSource.LocalPath))
             {
                 if (codec == null) throw new InvalidDataException(UriSource.LocalPath);
-                using (SKBitmap bmp = SKBitmap.Decode(codec, Info(codec.Info.Width, codec.Info.Height, PixelFormat.Bgra32)))
+                Format = Mask && codec.Info.ColorType == SKColorType.Gray8 ? PixelFormat.Gray8 : PixelFormat.Bgra32;
+                var info = Info(codec.Info.Width, codec.Info.Height, Format);
+                using (var storage = Raster(info.BytesSize))
                 {
-                    bmp.SetImmutable(); // lets the image share the pixels
-                    Image = SKImage.FromBitmap(bmp);
+                    if (codec.GetPixels(info, storage.Data) != SKCodecResult.Success)
+                        throw new InvalidDataException(UriSource.LocalPath);
+                    Image = SKImage.FromPixels(info, storage, info.RowBytes);
                 }
             }
-            Format = PixelFormat.Bgra32;
         }
     }
 
@@ -493,17 +507,30 @@ namespace System.Windows.Media.Media3D
     {
         public MeshGeometry3D Geometry;
         public Material Material, BackMaterial;
+        // Mesh batches share a recording thread. Only the shader and colour change.
+        [ThreadStatic] private static SKPaint _meshPaint;
+        // CreateCopy owns its copy. Reuse exact lengths for the many small strips in one frame.
+        [ThreadStatic] private static (SKPoint[] xy, SKPoint[] uv, SKColor[] light)[] _small;
+        [ThreadStatic] private static ushort[][] _triangles;
         public GeometryModel3D() { }
         public GeometryModel3D(MeshGeometry3D g, Material m) { Geometry = g; Material = m; }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         internal override void Render(SKCanvas canvas)
         {
             if (Geometry == null) return;
             ImageBrush brush = (ImageBrush)Material.Brush;
             int n = Geometry.Positions.Count, w = brush.ImageSource.PixelWidth, h = brush.ImageSource.PixelHeight;
             byte a = brush.Alpha;
-            SKPoint[] pos = new SKPoint[n], uv = new SKPoint[n];
-            SKColor[] light = (Geometry.Normals != null || a < 255) ? new SKColor[n] : null;
+            _small ??= new (SKPoint[], SKPoint[], SKColor[])[257];
+            var temp = n < _small.Length ? _small[n] : default;
+            if (temp.xy == null)
+            {
+                temp = (new SKPoint[n], new SKPoint[n], new SKColor[n]);
+                if (n < _small.Length) _small[n] = temp;
+            }
+            SKPoint[] pos = temp.xy, uv = temp.uv;
+            SKColor[] light = (Geometry.Normals != null || a < 255) ? temp.light : null;
             for (int i = 0; i < n; i++)
             {
                 Point3D p = Geometry.Positions[i];
@@ -514,9 +541,11 @@ namespace System.Windows.Media.Media3D
                 byte v = Geometry.Normals == null ? (byte)255 : (byte)Math.Round(Math.Abs(Geometry.Normals[i].Z) * 255.0);
                 light[i] = new SKColor(v, v, v, a);
             }
-            ushort[] idx = new ushort[Geometry.TriangleIndices.Count];
+            _triangles ??= new ushort[769][];
+            int count = Geometry.TriangleIndices.Count;
+            ushort[] idx = count >= _triangles.Length ? new ushort[count] : (_triangles[count] ??= new ushort[count]);
             for (int i = 0; i < idx.Length; i++) idx[i] = checked((ushort)Geometry.TriangleIndices[i]);
-            using (SKPaint paint = new SKPaint())
+            SKPaint paint = _meshPaint ??= new SKPaint();
             using (SKVertices mesh = SKVertices.CreateCopy(SKVertexMode.Triangles, pos, uv, light, idx))
             {
                 brush.Apply(paint, default(SKRect));
