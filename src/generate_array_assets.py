@@ -149,17 +149,6 @@ class Plate:
             for k in c:
                 self.d[k].text(self.xy([(0, u + i * step)])[0], ch, font=font, fill=255, anchor="mm")
 
-    def leaf(self, c, x, u, deg, length, width, both=True):
-        a = math.radians(deg)
-        side, tip = [], []
-        for i in range(13):
-            t = i / 12
-            w = width * math.sin(math.pi * t ** 0.6) * (1 - 0.35 * t)
-            px, pu = x + math.sin(a) * length * t, u - math.cos(a) * length * t
-            side.append((px + math.cos(a) * w, pu + math.sin(a) * w))
-            tip.append((px - math.cos(a) * w, pu - math.sin(a) * w))
-        self.shape(c, side + tip[::-1], both)
-
     def save(self, folder, name):
         Image.merge("RGB", [self.ch[c].filter(ImageFilter.GaussianBlur(1.2)) for c in "rgb"]).save(os.path.join(folder, name + ".png"))
 
@@ -171,24 +160,6 @@ def zigzag(rng, u0, u1, reach, step):
         u += step * rng.uniform(0.5, 1.5)
         sg = -sg
     return pts
-
-
-def engrave_qingming():
-    p, rng = Plate(), np.random.RandomState(4)
-    # The gold thunder of the bamboo sword runs down the channel. Four characters interrupt it.
-    for a, b in ((0.110, 0.345), (0.620, 0.700)):
-        p.line("rb", zigzag(rng, a, b, 0.0036, 0.011), 0.0016)
-    for u, pair in ((0.391, "青竹"), (0.529, "蜂雲")):
-        p.text("rb", pair, u, 0.0540, 0.046)
-    for n0, n1 in ((0.075, 0.205), (0.205, 0.345), (0.620, 0.715)):
-        x, m = 0.0205, 0.012
-        p.line("r", [(x, n0 + m), (x, n1 - m)], 0.0011, both=True)
-        for i in range(3):
-            u = n1 - 0.022 - i * (n1 - n0 - 0.045) / 3
-            p.leaf("r", 0.0125, u, 24, 0.030, 0.0030)
-            p.leaf("r", 0.0125, u - 0.003, -16, 0.026, 0.0026)
-            p.leaf("r", 0.0125, u - 0.006, 6, 0.036, 0.0028)
-    return p
 
 
 def engrave_chixiao():
@@ -264,7 +235,7 @@ def engrave_xuanyuan():
     return p
 
 
-ENGRAVINGS = {"qingming": engrave_qingming, "chixiao": engrave_chixiao, "zidian": engrave_zidian, "shuanghua": engrave_shuanghua, "xuanyuan": engrave_xuanyuan}
+ENGRAVINGS = {"chixiao": engrave_chixiao, "zidian": engrave_zidian, "shuanghua": engrave_shuanghua, "xuanyuan": engrave_xuanyuan}
 
 
 # ---------------------------------------------------------------- discs

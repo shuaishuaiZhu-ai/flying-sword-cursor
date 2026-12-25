@@ -436,7 +436,7 @@ GOLD, OLD_GOLD = rgb(255, 200, 104), rgb(70, 26, 8)
 SILVER, OLD_SILVER = rgb(226, 232, 242), rgb(34, 40, 62)
 
 THEME = {   # light from behind, glow of the inlays
-    "qingming": ((0.10, 1.00, 0.55), rgb(150, 255, 205)),
+    "qingming": ((0.08, 0.84, 0.63), rgb(150, 255, 205)),
     "chixiao": ((1.00, 0.30, 0.08), rgb(255, 120, 30)),
     "zidian": ((0.45, 0.25, 1.00), rgb(178, 150, 255)),
     "shuanghua": ((0.25, 0.70, 1.00), rgb(130, 220, 255)),
@@ -482,81 +482,155 @@ def petals(root, mat, u0, u1, r0, r1, count, width, thick, flat, bulge=0.4, sect
 
 # ---------------------------------------------------------------- the swords
 
+def bamboo_joint(u):
+    node = (u - 0.112) / 0.077
+    d = 0.077 * abs(node - np.clip(np.rint(node), 0, 8))
+    # A broad swelling under the narrow ridge of each bamboo joint.
+    return 0.74 * np.maximum(0, 1 - d / 0.0385) ** 2 + 0.49 * np.exp(-(d / 0.0025) ** 2)
+
+
+def bamboo_height(k, u):
+    return k * (0.0118 + 0.0037 * bamboo_joint(u)) * np.minimum(1.0, u / 0.115)
+
+
+def bamboo_arcs(k, seed):
+    """A tapered discharge on both raised faces. The branches leave the spine at bamboo nodes."""
+    rng = np.random.RandomState(seed)
+    for face in (-1, 1):
+        u = np.linspace(0.752, 0.012, 241)
+        taper = np.minimum(1, u / 0.115)
+        # Short kinks on a longer wandering path. Keep the trunk on the crown of the spine.
+        x = sum(np.interp(u, np.linspace(0, 0.76, n), rng.uniform(-a, a, n))
+                for n, a in ((26, 0.0048), (87, 0.0028), (241, 0.0013)))
+        z = bamboo_height(k, u)
+        path = np.column_stack((k * x * taper, -u, face * (z + 0.00085)))
+        width = np.interp(u, np.linspace(0, 0.76, 32), rng.uniform(0.32, 1.12, 32))
+        yield path, width * np.minimum(1, u / 0.074)
+        for i in range(9):
+            j = np.argmin(abs(u - (0.728 - 0.077 * i)))
+            t = np.linspace(0, 1, 24)
+            end = ((-1) ** i * k * rng.uniform(0.038, 0.069), rng.uniform(0.033, 0.114), face * rng.uniform(-0.005, 0.010))
+            fork = path[j] + np.outer(t, end)
+            fork[1:] += rng.normal(size=(len(t) - 1, 3)) * [0.0026, 0.0026, 0.0016]
+            yield fork, rng.uniform(0.34, 0.79) * (1 - t) ** 0.62
+
+
+def lightning_curve(root, paths, radius, strength):
+    """Keep the arcs separate from the sword so their light can fade independently."""
+    curve = bpy.data.curves.new("Golden lightning", "CURVE")
+    curve.dimensions = "3D"
+    curve.bevel_depth = S * radius
+    curve.bevel_resolution = 1
+    for points, width in paths:
+        line = curve.splines.new("POLY")
+        line.points.add(len(points) - 1)
+        line.points.foreach_set("co", np.column_stack((points * S, np.ones(len(points)))).astype('f').ravel())
+        line.points.foreach_set("radius", np.asarray(width, dtype='f'))
+    gold = Mat("golden discharge", rgb(255, 191, 56))
+    gold.emit((1.0, 0.51, 0.065, 1.0), strength)
+    curve.materials.append(gold.done())
+    obj = bpy.data.objects.new(curve.name, curve)
+    bpy.context.scene.collection.objects.link(obj)
+    obj.parent = root
+    obj.visible_shadow = False
+    return obj
+
+
 def qingming(root, big):
-    """Bamboo jade. The large one carries gold leaves, the small one a plain disc so that 72 of them fit into a wheel."""
-    k = 1.0 if big else 0.80
-    w0 = 0.0500 if big else 0.0300 * k
-    nodes = (0.205, 0.345, 0.485, 0.620)
+    """A bamboo jian with a raised spine and a shallow dished guard."""
+    k = 1.0 if big else 0.74
 
+    def jade(name, dark, light, stretch, gloss):
+        m = Mat(name, dark, metal=0.69, rough=0.21, Coat_Weight=gloss, Coat_Roughness=0.13)
+        clouds = m.noise(5.2, 5.0, (1.9, stretch, 1.9), 0.54)
+        grain = m.noise(38.0, 3.0, (2.1, 0.055, 2.1), 0.42)
+        dye = m.math("ADD", clouds, m.math("MULTIPLY", grain, 0.38))
+        m.color = m.mix(m.ramp(dye, (0.44, 0.0), (0.94, 1.0)), dark, light)
+        m.bump(grain, 0.068, 0.003)
+        return m
+
+    face = jade("jade", rgb(1, 21, 30), rgb(6, 123, 111), 0.16, 0.18).done()
+    bamboo = jade("bamboo", rgb(1, 27, 23), rgb(37, 108, 76), 0.53, 0.18).done()
+    cane_mat = jade("bamboo spine", rgb(1, 14, 18), rgb(15, 65, 43), 0.25, 0.12)
+    # The UV runs from the pommel to the tip on both faces.
+    uv = cane_mat.node("ShaderNodeSeparateXYZ")
+    cane_mat.link(cane_mat.node("ShaderNodeTexCoord").outputs["UV"], uv.inputs[0])
+    v = cane_mat.math("MINIMUM", uv.outputs["Y"], 0.908)
+    phase = cane_mat.math("MULTIPLY", cane_mat.math("SUBTRACT", v, 0.272), math.pi / 0.077)
+    joint = cane_mat.math("ABSOLUTE", cane_mat.math("SINE", phase))
+    # Catch light on the lip of each node. Keep the valleys dark between pulses.
+    band = cane_mat.ramp(joint, (0.019, 1), (0.059, 0))
+    cane_mat.color = cane_mat.mix(band, cane_mat.color, rgb(225, 175, 80))
+    cane_mat.emit(rgb(255, 188, 52), cane_mat.math("MULTIPLY", band, 1.25))
+    polish = Mat("polished jade", rgb(75, 171, 157), metal=0.91, rough=0.14).done()
+    bevel = Mat("ice jade bevel", rgb(92, 208, 202), metal=0.85, rough=0.16)
+    bevel.emit(rgb(71, 226, 196), 0.35)
+    edge = Mat("edge", rgb(189, 252, 231), metal=0.89, rough=0.12)
+    edge.emit(rgb(133, 254, 228), 0.73)
+    rim = Mat("guard rim", rgb(243, 211, 122), metal=0.94, rough=0.15)
+    rim.emit(rgb(255, 197, 73), 0.48)
+    rim = rim.done()
+
+    # The two edges stay straight. Only the shoulders curve in below the round guard.
     def width(u):
-        tm = u / UB
-        w = w0 * (1 - (1 - min(1.0, tm / (0.30 if big else 0.14))) ** (1.9 if big else 1.6))
-        for n in nodes:     # every joint flares a little, then starts again
-            d = u - n
-            w *= 1 + 0.075 * math.exp(-(d / 0.0045) ** 2) + (0.055 * math.exp(d / 0.05) if d < 0 else -0.045 * math.exp(-d / 0.02))
-        return w
+        tip = min(u / 0.125, 1.0)
+        shoulder = min(1, abs(u - 0.737) / 0.019)
+        return k * ((0.033 + 0.003 * u / UB) * (1 - (1 - tip) ** 1.45) - 0.009 * math.sqrt(1 - shoulder ** 2))
 
-    thick = lambda u: (0.0165 if big else 0.0125 * k) * min(1.0, 0.18 + u / 0.16)
+    facets = (0, 0.33, 0.45, 0.60, 0.68, 0.73, 0.84, 0.965, 1.0)
 
     def relief(s, u):
-        z = np.where(s < 0.60, 1 - 0.14 * s, np.where(s < 0.66, 0.916 - 2.2 * (s - 0.60), bevel(s, 0.66, 0.784)))
-        z = z - 0.26 * sstep(0.17, 0.13, s) * sstep(0.10, 0.16, u) * sstep(UB, UB - 0.03, u)
-        for n in nodes:
-            z = z + np.where(s < 0.985, 0.16 * math.exp(-((u - n + 0.004) / 0.0026) ** 2) + 0.12 * math.exp(-((u - n - 0.004) / 0.0022) ** 2), 0)
-        return z
+        plane = np.interp(s, facets, (0.72, 0.53, 0.55, 0.63, 0.67, 0.585, 0.43, 0.10, 0))
+        return np.where(s < 0.73, plane, 0.585 * (1 - (np.maximum(0, s - 0.73) / 0.27) ** 1.54))
 
-    # The small sword is flat and narrow: a clear coat would turn the whole blade white at some angles. Metal reflects in its own colour.
-    jade = Mat("jade", rgb(3, 50, 34) if big else rgb(8, 84, 60), metal=0.35 if big else 0.80, rough=0.16 if big else 0.20,
-               Coat_Weight=1.0 if big else 0.10, Coat_Roughness=0.05)
-    veins = jade.ramp(jade.noise(3.0, 8.0, (5.0, 0.55, 5.0), 1.6), (0.38, 0.0), (0.72, 1.0))
-    jade.color = jade.mix(veins, jade.color, rgb(20, 122, 78) if big else rgb(34, 150, 108))
-    if big:
-        engraved(jade, "engrave_qingming", GOLD, rgb(255, 214, 120), 1.0)
-    edge = Mat("edge", rgb(150, 226, 196) if big else rgb(66, 150, 122), metal=1.0, rough=0.13)
-    edge.bump(edge.noise(40.0, 3.0, (0.2, 6.0, 0.2)), 0.05, 0.01)
-    gold = cast_metal("gold", GOLD, OLD_GOLD)
-    blade(root, width, thick, (0, 0.13, 0.17, 0.60, 0.66, 1.0), relief, [jade.done(), edge.done()], lambda s: 1 if s > 0.66 else 0)
-    stalk = Mat("stalk", rgb(8, 62, 44), metal=0.2, rough=0.30, Coat_Weight=0.8, Coat_Roughness=0.12)
-    stalk.bump(stalk.noise(6.0, 5.0, (9, 0.4, 9)), 0.10, 0.02)
-    stalk = stalk.done()
-    if big:
-        lathe(root, "collar", [(UB - 0.030, 0.034), (UB - 0.026, 0.047), (UB - 0.020, 0.049), (UB - 0.016, 0.043), (UB + 0.002, 0.040),
-                               (UB + 0.010, 0.046), (UG + 0.010, 0.046), (UG + 0.018, 0.040), (UG + 0.028, 0.026), (UG + 0.034, 0.022)], gold, flat=0.56)
-        # Sheath leaves climb the blade, the wing leaves spread sideways in three layers.
-        leaves(root, gold, [
-            ((0.000, UB, 0.024), (0.000, UB - 0.050, 0.030), (0.000, UB - 0.125, 0.0165), 0.0135, 0.0060),
-            ((0.017, UB, 0.020), (0.026, UB - 0.042, 0.027), (0.021, UB - 0.098, 0.0155), 0.0105, 0.0055),
-            ((0.034, UB + 0.004, 0.012), (0.053, UB - 0.030, 0.018), (0.047, UB - 0.086, 0.009), 0.0105, 0.0055),
-        ])
-        leaves(root, gold, [
-            ((0.030, UG + 0.000, 0.004), (0.090, UG + 0.030, 0.012), (0.176, UG - 0.052, 0.004), 0.0150, 0.0070),
-            ((0.030, UG - 0.006, 0.010), (0.084, UG + 0.002, 0.020), (0.140, UG - 0.088, 0.010), 0.0135, 0.0065),
-            ((0.030, UG - 0.012, 0.015), (0.066, UG - 0.020, 0.026), (0.092, UG - 0.112, 0.014), 0.0120, 0.0060),
-            ((0.026, UG + 0.012, 0.006), (0.066, UG + 0.050, 0.014), (0.128, UG + 0.030, 0.004), 0.0110, 0.0055),
-            ((0.020, UG + 0.018, 0.008), (0.040, UG + 0.058, 0.014), (0.080, UG + 0.066, 0.004), 0.0090, 0.0050),
-        ])
-        cabochon(root, UG - 0.004, 0.0185, 0.0275, gem_material("gem", rgb(4, 120, 70), rgb(30, 255, 140), 1.3), gold)
-        cabochon(root, UG - 0.004, 0.0068, 0.0200, gem_material("bead", rgb(4, 120, 70), rgb(30, 255, 140), 1.0), gold, beads=12, x=0.0385)
-        r = lambda u: 0.0185 - 0.0035 * math.sin(math.pi * (u - 0.80) / 0.14)
-        lathe(root, "grip", [(0.792, 0.019)] + [(u, r(u)) for u in np.linspace(0.800, 0.940, 24)] + [(0.946, 0.019)], stalk, flat=0.80, fine=3)
-        cord(root, 0.806, 0.934, r, 0.80, 3.5, 0.0017, gold)
-        for u in (0.797, 0.942):
-            for du, t in ((-0.0055, 0.0020), (0, 0.0036), (0.0055, 0.0020)):
-                ring_mesh(root, "band", u + du, 0.0195, t, gold, flat=0.82)
-        lathe(root, "pommel", [(0.944, 0.016), (0.950, 0.024), (0.958, 0.0265), (0.966, 0.0225), (0.982, 0.0245), (0.994, 0.0170), (1.004, 0.0060), (1.010, 0.0010)], gold, flat=0.82)
-        petals(root, gold, 0.956, 1.008, 0.0215, 0.0080, 8, 0.0092, 0.0030, 0.82, 0.32)
-    else:
-        lathe(root, "collar", [(UB - 0.016, 0.019 * k), (UB - 0.010, 0.0275 * k), (UB - 0.004, 0.0275 * k), (UB, 0.0235 * k), (UG - 0.006, 0.0255 * k)], gold, flat=0.72)
-        lathe(root, "disc", [(UG - 0.012, 0.030 * k), (UG - 0.007, 0.050 * k), (UG - 0.003, 0.0535 * k), (UG + 0.004, 0.0535 * k), (UG + 0.008, 0.049 * k), (UG + 0.012, 0.028 * k)], stalk)
-        ring_mesh(root, "lip", UG, 0.0540 * k, 0.0032 * k, gold)
-        for u in (UG - 0.0095, UG + 0.0105):
-            ring_mesh(root, "lip", u, 0.036 * k, 0.0022 * k, gold)
-        lathe(root, "stem", [(UG + 0.008, 0.0180 * k), (0.86, 0.0142 * k), (0.962, 0.0148 * k)], stalk)
-        for i in range(12):
-            large = i % 4 == 0
-            ring_mesh(root, "joint", UG + 0.024 + i * 0.0152, (0.0168 if large else 0.0152) * k, (0.0050 if large else 0.0040) * k, gold if large else stalk, seg=64)
-        lathe(root, "pommel", [(0.958, 0.0125 * k), (0.976, 0.0165 * k), (0.984, 0.0270 * k), (0.996, 0.0270 * k), (1.004, 0.0160 * k)], stalk)
-        ring_mesh(root, "lip", 0.990, 0.0272 * k, 0.0022 * k, gold)
+    blade(root, width, lambda u: 0.011 * k * min(1, 0.08 + u / 0.115), facets,
+          relief, [face, polish, bevel.done(), edge.done()],
+          lambda s: 3 if s > 0.965 else 2 if s > 0.84 else 1 if 0.60 < s < 0.68 else 0,
+          us=np.linspace(0.0005, 0.756, 950), sharp=7)
+
+    # A bamboo spine in relief on both faces. Each internode pinches in between two flared joints.
+    def spine_width(u):
+        return k * (0.0070 + 0.0041 * bamboo_joint(u)) * min(1.0, u / 0.115)
+
+    def spine_height(u):
+        return bamboo_height(k, u)
+
+    def cane(s, u):
+        return np.interp(s, (0, 0.48, 0.78, 0.86, 1), (1, 0.98, 0.89, 0.83, 0))
+
+    ridge = Mat("jade bevel", rgb(78, 180, 144), metal=0.82, rough=0.16)
+    ridge.emit(rgb(61, 234, 180), 0.92)
+    blade(root, spine_width, spine_height, (0, 0.48, 0.78, 0.86, 1), cane,
+          [cane_mat.done(), ridge.done(), face], lambda s: 0 if s < 0.78 else 1 if s < 0.86 else 2,
+          us=np.linspace(0.012, 0.752, 1540), per=4, sharp=14)
+
+    def turn(name, profile, mat=bamboo):
+        lathe(root, name, [(u, r * k) for u, r in profile], mat)
+
+    def lip(u, r, tube, mat=polish):
+        ring_mesh(root, "lip", u, r * k, tube * k, mat)
+
+    # The reverse of the disc is hollow. Its rolled lip catches the light from the pommel end.
+    turn("guard", [(0.750, 0.026), (0.753, 0.042), (0.757, 0.068), (0.761, 0.075), (0.764, 0.077),
+                   (0.765, 0.077), (0.766, 0.074), (0.769, 0.074), (0.770, 0.077),
+                   (0.772, 0.076), (0.774, 0.072), (0.772, 0.069), (0.768, 0.068), (0.763, 0.057),
+                   (0.761, 0.046), (0.765, 0.032), (0.772, 0.026), (0.782, 0.020)])
+    lip(0.7675, 0.0758, 0.0011, rim)
+    lip(0.772, 0.073, 0.0017)
+    turn("stem", [(0.769, 0.021), (0.779, 0.020), (0.790, 0.017), (0.856, 0.016),
+                  (0.872, 0.018), (0.882, 0.018), (0.892, 0.017), (0.945, 0.019), (0.977, 0.022)])
+    for u, r in ((0.785, 0.018), (0.813, 0.0168), (0.836, 0.0165), (0.878, 0.0186), (0.963, 0.0215)):
+        turn("joint", [(u - 0.007, r * 0.91), (u - 0.002, r * 1.06), (u, r * 1.095),
+                       (u + 0.001, r), (u + 0.003, r * 1.05), (u + 0.007, r * 0.92)])
+        lip(u, r * 1.08, 0.00065)
+    turn("pommel", [(0.958, 0.019), (0.968, 0.022), (0.979, 0.026), (0.987, 0.034), (0.990, 0.036),
+                     (0.998, 0.036), (1.000, 0.033), (1.000, 0.028), (0.995, 0.026), (0.995, 0.018), (0.998, 0.014)])
+    lip(0.990, 0.036, 0.0015)
+    lip(0.999, 0.033, 0.0011, rim)
+
+    # Small swords roll through these views. The giant carries moving arcs at playback time.
+    if not big:
+        lightning_curve(root, bamboo_arcs(k, 72), 0.00124, 6.4)
 
 
 def grip(root, core, wrap, metal, r0=0.0190, waist=0.0030, turns=3.5, flat=0.80):
@@ -827,7 +901,12 @@ def sword_job(style, big, view, scale=1.0, samples=256):
     height = int(height * scale)
     sc, root = reset(int(round(2 * hw * height / (U1 - U0))), height, samples)
     studio(sc, THEME[style][0], clear=style == "shuanghua")
-    camera(sc, -(U0 + U1) / 2 * S, (U1 - U0) * S, 5.0 * S)
+    # Look along the bamboo sword from behind the handle. Keep the tip and pommel at the same UVs.
+    pitch = math.radians(22) if big and style == "qingming" else 0
+    distance = 2.4 if pitch else 5.0
+    middle = (U0 + U1) / 2
+    scale_y = math.cos(pitch) * distance / (distance - (1 - middle) * math.sin(pitch))
+    camera(sc, -middle * S * scale_y, (U1 - U0) * S * scale_y, distance * S)
     if style == "qingming":
         qingming(root, big)
     else:
@@ -836,7 +915,8 @@ def sword_job(style, big, view, scale=1.0, samples=256):
         SWORDS[style](root)
         if not big:
             root.scale = (SLIM, 1, SLIM)
-    root.rotation_euler = (0, math.radians(view * (90.0 / (GIANT_FRAMES - 1) if big else 180.0 / ROLL_FRAMES)), 0)
+    root.rotation_mode = "YXZ"
+    root.rotation_euler = (-pitch, math.radians(view * (90.0 / (GIANT_FRAMES - 1) if big else 180.0 / ROLL_FRAMES)), 0)
     save(sc, "%s_%s_%d" % ("giant" if big else "sword", style, view))
 
 
