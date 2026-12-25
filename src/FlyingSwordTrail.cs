@@ -19,6 +19,9 @@ using System.Web.Script.Serialization;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
+
+[assembly: AssemblyFileVersion("1.0.6.0")]
+[assembly: AssemblyInformationalVersion("1.0.6")]
 #endif
 
 namespace FlyingSwordTrail
