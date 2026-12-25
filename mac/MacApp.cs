@@ -661,7 +661,9 @@ namespace FlyingSwordTrail
                 .With(new SkiaOptions { MaxGpuResourceSizeBytes = 512L * 1024 * 1024 })
                 .UseHarfBuzz()
                 // No Dock icon. The menu bar item is the whole user interface.
-                .With(new MacOSPlatformOptions { ShowInDock = false });
+                // No default application menu: with its Services submenu, an Esc press to the active app
+                // makes AppKit query Shortcuts synchronously, which can block the UI thread for seconds.
+                .With(new MacOSPlatformOptions { ShowInDock = false, DisableDefaultApplicationMenuItems = true });
         }
     }
 }
