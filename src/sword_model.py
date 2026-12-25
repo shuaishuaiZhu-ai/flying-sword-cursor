@@ -201,62 +201,8 @@ LOOK = {
 }
 
 
-def light_edges(M, ub, tip=0.0):
-    """Thin lines of light along both cutting edges. render() colours each side.
-    Works from the finished outline, so it fits every blade shape. The lines fade out at u < tip."""
-    solid = (M.h > 0) & (M.u < ub - 0.004)
-    n = np.maximum(solid.sum(1), 1)[:, None]
-    mid = np.where(solid, M.x, 0).sum(1)[:, None] / n
-    d = n / 2 / PPU - np.abs(M.x - mid)     # distance to the edge
-    lines = np.where(solid, np.exp(-(d / 0.0021) ** 2), 0)
-    M.glow(lines * sstep(0.35 * tip, tip, M.u) if tip else lines, lin(255, 255, 255))
-
-
-def bamboo_sword(k, hw):
-    """The plain jade sword of the arrays: straight blade, disc guard, turned grip, flared pommel."""
-    M = Model(hw)
-    x, u = M.x, M.u
-    ub, ug = 0.735, 0.765
-    tm = u / ub
-    on = (u >= 0) & (u <= ub + 0.01)
-    steel = mat((18, 80, 72), metal=1, rough=0.24)
-    jade = mat((30, 124, 100), metal=1, rough=0.14)
-    lip = mat((120, 215, 170), metal=1, rough=0.16)
-    gold = mat((255, 200, 84), metal=1, rough=0.18)
-    w = 0.0300 * k * np.clip(tm / 0.115, 0, 1) ** 0.62 * (0.94 + 0.06 * np.clip(tm, 0, 1))
-    s = np.abs(x) / np.maximum(w, 1e-6)
-    # Flat middle with a fuller, then a steep bevel.
-    prof = np.where(s < 0.60, 1 - 0.10 * s, 0.94 * (1 - s) / 0.40)
-    prof = prof - 0.30 * np.exp(-(s / 0.20) ** 2) * sstep(0.16, 0.26, tm)
-    # The point is a plain roof: one side catches the light, the other stays dark.
-    roof = 1 - sstep(0.12, 0.25, tm)
-    prof = prof * (1 - roof) + 1.5 * (1 - s) * roof
-    M.add(np.where((s < 1) & on, 0.0120 * k * np.clip(prof, 0.04, None) * np.clip(tm / 0.10, 0.15, 1), 0).astype(np.float32), steel)
-    M.tint(0.55 * roof * ((s < 1) & on), lin(8, 34, 30))
-    # Faint bamboo joints, engraved.
-    for n in (0.26, 0.42, 0.58, 0.74, 0.90):
-        M.h -= np.where((s < 0.95) & on, 0.0022 * k * np.exp(-((tm - n) / 0.0045) ** 2), 0)
-    M.lathe([(ub - 0.012, 0.0215 * k), (ub - 0.004, 0.0265 * k), (ug - 0.008, 0.0265 * k)], gold)
-    M.lathe([(ug - 0.011, 0.040 * k), (ug - 0.006, 0.052 * k), (ug + 0.005, 0.052 * k), (ug + 0.010, 0.036 * k)], jade)
-    M.lathe([(ug - 0.0045, 0.0560 * k), (ug + 0.0035, 0.0560 * k)], gold)
-    # Turned grip: a slim stem with close rings. It must stay slim, or the 72 grips of the wheel merge into a sheet.
-    M.lathe([(ug + 0.008, 0.0180 * k), (0.86, 0.0142 * k), (0.962, 0.0148 * k)], jade)
-    for i in range(12):
-        ru, big = ug + 0.024 + i * 0.0152, i % 4 == 0
-        q = (0.0218 if big else 0.0186) * k
-        M.lathe([(ru - 0.0048, q * 0.78), (ru - 0.0014, q), (ru + 0.0014, q), (ru + 0.0048, q * 0.78)], lip if big else jade)
-    M.lathe([(0.958, 0.0125 * k), (0.976, 0.0165 * k), (0.984, 0.0270 * k), (0.996, 0.0270 * k), (1.0, 0.0200 * k)], jade)
-    M.lathe([(0.988, 0.0285 * k), (0.993, 0.0285 * k)], gold)
-    light_edges(M, ub, 0.16)
-    M.finish()
-    return M
-
-
-def build(style, k=1.0, hw=0.125, array=False):
-    """k widens everything across the blade. Small cursors need a stockier sword than the array.
-    array: the look used by the sword arrays, with lit edges and without small engravings."""
-    if array and style == "qingming":
-        return bamboo_sword(k, hw)
+def build(style, k=1.0, hw=0.125):
+    """k widens everything across the blade. Small cursors need a stockier sword."""
     M = Model(hw)
     x, u = M.x, M.u
     look = LOOK[style]
@@ -283,7 +229,7 @@ def build(style, k=1.0, hw=0.125, array=False):
 
     def inscribe(text, u_from, step, size, color, amount):
         font = cjk_font(int(min(size * k, step * 0.98) * PPU))
-        if font is None or array:
+        if font is None:
             return
         im = Image.new("L", (M.nx, M.nu), 0)
         d = ImageDraw.Draw(im)
@@ -457,8 +403,6 @@ def build(style, k=1.0, hw=0.125, array=False):
         d = np.clip(1 - ((u - ru) / 0.0052) ** 2, 0, None)
         M.lathe([(ru - 0.006, 0.0135 * k), (ru, 0.0165 * k), (ru + 0.006, 0.0135 * k)], trim, flat=0.88)
     M.lathe(pommel, trim, flat=0.85)
-    if array:
-        light_edges(M, ub)
     M.finish()
     return M
 

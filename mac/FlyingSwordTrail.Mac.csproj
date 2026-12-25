@@ -3,6 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>WinExe</OutputType>
     <AssemblyName>FlyingSwordTrail</AssemblyName>
+    <Version>1.0.6</Version>
     <RootNamespace>FlyingSwordTrail</RootNamespace>
     <DefineConstants>$(DefineConstants);MAC</DefineConstants>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -16,6 +17,7 @@
   <ItemGroup>
     <!-- Effects, gestures and themes: the same file as the Windows build. -->
     <Compile Include="../src/FlyingSwordTrail.cs" />
+    <Compile Include="../src/HeavenFinale.cs" />
     <Compile Include="*.cs" />
   </ItemGroup>
   <ItemGroup>

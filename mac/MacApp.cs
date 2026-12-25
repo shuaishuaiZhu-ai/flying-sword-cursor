@@ -23,6 +23,7 @@ namespace FlyingSwordTrail
         public static int Size = 64;
         public static bool SwordPointer = true;
         public static bool RequireCtrl = false;
+        public static ArrayFormation Formation = ArrayFormation.HeavenCrown;
 
         private static string FilePath
         {
@@ -38,6 +39,8 @@ namespace FlyingSwordTrail
                 if (v.Length > 1) Size = Math.Clamp(int.Parse(v[1]), 24, 256);
                 if (v.Length > 2) SwordPointer = v[2] == "1";
                 if (v.Length > 3) RequireCtrl = v[3] == "1";
+                ArrayFormation formation;
+                if (v.Length > 4 && Enum.TryParse(v[4], out formation) && Enum.IsDefined(formation)) Formation = formation;
             }
             catch { } // missing or damaged: keep the defaults
         }
@@ -45,7 +48,7 @@ namespace FlyingSwordTrail
         public static void Save()
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-            File.WriteAllLines(FilePath, new string[] { Style, Size.ToString(), SwordPointer ? "1" : "0", RequireCtrl ? "1" : "0" });
+            File.WriteAllLines(FilePath, new string[] { Style, Size.ToString(), SwordPointer ? "1" : "0", RequireCtrl ? "1" : "0", Formation.ToString() });
         }
     }
 
@@ -94,7 +97,11 @@ namespace FlyingSwordTrail
             public void Render(ImmediateDrawingContext ctx)
             {
                 ISkiaSharpApiLeaseFeature skia = ctx.TryGetFeature<ISkiaSharpApiLeaseFeature>();
-                using (ISkiaSharpApiLease lease = skia.Lease()) lease.SkCanvas.DrawPicture(_p);
+                using (ISkiaSharpApiLease lease = skia.Lease())
+                {
+                    lease.SkCanvas.DrawPicture(_p);
+                    if (lease.GrContext != null) lease.GrContext.PurgeUnusedResources(10000);
+                }
             }
         }
     }
@@ -103,6 +110,7 @@ namespace FlyingSwordTrail
     {
         private readonly MonitorInfoData _monitor;
         private readonly EffectLayers _layers = new EffectLayers();
+        private bool _hidden;
 
         public Overlay(MonitorInfoData m) : base(m.Width, m.Height)
         {
@@ -116,6 +124,18 @@ namespace FlyingSwordTrail
             if (!engine.IntersectsMonitor(_monitor)) { ClearNow(); return; }
             engine.RenderTo(_layers, _monitor.Left, _monitor.Top, 1.0, 1.0, _monitor.Width, _monitor.Height, now, _monitor.PixelScale);
             SetPicture(_layers.Snapshot());
+            if (_hidden)
+            {
+                Desktop.SetOverlayVisible(this, true);
+                _hidden = false;
+            }
+        }
+
+        public void HideLastFrame()
+        {
+            // The compositor may still have full-screen frames queued when Esc is pressed.
+            Desktop.SetOverlayVisible(this, false);
+            _hidden = true;
         }
 
         public void ClearNow() { _layers.Clear(); SetPicture(null); }
@@ -228,6 +248,7 @@ namespace FlyingSwordTrail
             Desktop.PreventAppNap(true);
             _engine = new SwordTrailEngine(Program.BaseDir);
             _engine.CircleDetector.RequireCtrl = Settings.RequireCtrl;
+            if (Settings.Formation != _engine.SelectedFormation) _engine.SelectedFormation = Settings.Formation;
             _leftPresses = Desktop.Presses(true);
             _rightPresses = Desktop.Presses(false);
             SetupWindows();
@@ -239,6 +260,7 @@ namespace FlyingSwordTrail
             _poll = new System.Threading.Timer(delegate
             {
                 if (_shuttingDown) return;
+                NativeMethods.SampleEscape(System.Threading.Volatile.Read(ref _engine.ArrayEffect.IsActive));
                 if (System.Threading.Interlocked.CompareExchange(ref _pollQueued, 1, 0) != 0) return;
                 Dispatcher.UIThread.Post(delegate
                 {
@@ -294,7 +316,9 @@ namespace FlyingSwordTrail
 
                 if (_renderLoopActive)
                 {
-                    if (_rafStalled || now - _lastFrameTime >= 0.045)
+                    // Faster key polling must not drive extra full-screen frames.
+                    double fallback = !_rafStalled ? 0.045 : (_engine.ArrayEffect.IsActive ? 0.015 : 0);
+                    if (NativeMethods.EscapePending || now - _lastFrameTime >= fallback)
                     {
                         _rafStalled = true;
                         StepAndRender(now, !_rafPending);
@@ -311,6 +335,7 @@ namespace FlyingSwordTrail
             }
 
             int targetMs = (IsResting(now) && !_renderLoopActive && !_engine.HasActiveContent) ? 50 : 15;
+            if (_engine.ArrayEffect.IsActive) targetMs = 5;
             if (_poll != null && _pollIntervalMs != targetMs)
             {
                 _pollIntervalMs = targetMs;
@@ -375,7 +400,10 @@ namespace FlyingSwordTrail
             try
             {
                 ReadMouse(now);
+                bool playing = _engine.ArrayEffect.IsActive;
                 _engine.StepPhysics(now);
+                if (playing && !_engine.ArrayEffect.IsActive && !_engine.HasActiveContent)
+                    foreach (Overlay o in _overlays) o.HideLastFrame();
                 foreach (Overlay o in _overlays) o.RenderFrame(_engine, now);
                 if (_engine.HasActiveContent || now - _lastActivity < 0.30)
                 {
@@ -449,11 +477,12 @@ namespace FlyingSwordTrail
                 _engine.CircleDetector.RequireCtrl = Settings.RequireCtrl;
                 _engine.CircleDetector.Reset();
             }, delegate { return _engine.CircleDetector.RequireCtrl; });
-            Item(array, "立即在屏幕中央释放剑阵", TriggerCenter);
+            Item(array, "立即在屏幕中央释放剑阵（Esc 收阵）", TriggerCenter);
             array.Add(new NativeMenuItemSeparator());
             AddFormation(array, "八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)", ArrayFormation.BaguaTiangang);
             AddFormation(array, "五行圣剑大阵 (50剑 · 五芒阵盘五剑齐聚)", ArrayFormation.FiveElements);
             AddFormation(array, "大庚剑阵 · 凡人72剑 (青竹蜂云剑+辟邪金雷+落花)", ArrayFormation.HeavenCrown);
+            AddFormation(array, "万剑归宗 · 长版 26 秒（三重剑轮 · 天剑破阵）", ArrayFormation.MyriadSwords);
             menu.Add(new NativeMenuItemSeparator());
 
             NativeMenu mode = Sub(menu, "剑尾模式");
@@ -484,7 +513,11 @@ namespace FlyingSwordTrail
 
         private void AddFormation(NativeMenu m, string text, ArrayFormation f)
         {
-            Item(m, text, delegate { _engine.SelectedFormation = f; }, delegate { return _engine.SelectedFormation == f; });
+            Item(m, text, delegate
+            {
+                _engine.SelectedFormation = Settings.Formation = f;
+                Settings.Save();
+            }, delegate { return _engine.SelectedFormation == f; });
         }
 
         private void AddMode(NativeMenu m, string text, TrailMode mode)
@@ -624,6 +657,8 @@ namespace FlyingSwordTrail
             return AppBuilder.Configure<MacApp>()
                 .UseAvaloniaNative()
                 .UseSkia()
+                // A single formation frame can use over 100 MiB of textures.
+                .With(new SkiaOptions { MaxGpuResourceSizeBytes = 512L * 1024 * 1024 })
                 .UseHarfBuzz()
                 // No Dock icon. The menu bar item is the whole user interface.
                 .With(new MacOSPlatformOptions { ShowInDock = false });

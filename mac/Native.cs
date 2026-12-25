@@ -12,7 +12,7 @@ namespace FlyingSwordTrail
     /// </summary>
     internal static class NativeMethods
     {
-        public const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, VK_CONTROL = 0x11;
+        public const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, VK_CONTROL = 0x11, VK_ESCAPE = 0x1B;
         public struct POINT { public int X, Y; }
 
         public static List<MonitorInfoData> GetMonitors()
@@ -41,10 +41,26 @@ namespace FlyingSwordTrail
             return ok;
         }
 
+        private static int _escapePending;
+        public static bool EscapePending { get { return System.Threading.Volatile.Read(ref _escapePending) != 0; } }
+
+        // A short press can start and end while the UI thread is drawing a large formation.
+        public static void SampleEscape(bool active)
+        {
+            if (!active || Mac.CGEventSourceKeyState(Mac.CombinedSession, Mac.EscapeKey))
+                System.Threading.Interlocked.Exchange(ref _escapePending, active ? 1 : 0);
+        }
+
         public static short GetAsyncKeyState(int vk)
         {
             if (vk == VK_CONTROL)
                 return (Mac.CGEventSourceFlagsState(Mac.CombinedSession) & 0x00040000UL) != 0 ? unchecked((short)0x8000) : (short)0;
+            if (vk == VK_ESCAPE)
+            {
+                bool pressed = System.Threading.Interlocked.Exchange(ref _escapePending, 0) != 0 ||
+                    Mac.CGEventSourceKeyState(Mac.CombinedSession, Mac.EscapeKey);
+                return pressed ? unchecked((short)0x8000) : (short)0;
+            }
             return Mac.CGEventSourceButtonState(Mac.CombinedSession, vk == VK_RBUTTON ? 1u : 0u) ? unchecked((short)0x8000) : (short)0;
         }
     }
@@ -90,6 +106,12 @@ namespace FlyingSwordTrail
             // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary
             Mac.Send(win, "setCollectionBehavior:", 1L << 0 | 1L << 4 | 1L << 6 | 1L << 8);
             Mac.SetFrame(win, new Mac.CGRect { X = x, Y = Flip(y + height), Width = width, Height = height });
+        }
+
+        public static void SetOverlayVisible(Window window, bool visible)
+        {
+            IntPtr win = Handle(window);
+            if (win != IntPtr.Zero) Mac.SetAlpha(win, visible ? 1.0 : 0.0);
         }
 
         /// <summary>Moves the top left corner.</summary>
@@ -205,6 +227,7 @@ namespace FlyingSwordTrail
         private const string ObjC = "/usr/lib/libobjc.A.dylib";
 
         public const int CombinedSession = 0;
+        public const ushort EscapeKey = 0x35;
         public const uint Utf8 = 0x08000100;
 
         [StructLayout(LayoutKind.Sequential)] public struct CGPoint { public double X, Y; }
@@ -220,6 +243,7 @@ namespace FlyingSwordTrail
         [DllImport(CG)] public static extern IntPtr CGEventCreate(IntPtr source);
         [DllImport(CG)] public static extern CGPoint CGEventGetLocation(IntPtr e);
         [DllImport(CG)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool CGEventSourceButtonState(int state, uint button);
+        [DllImport(CG)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool CGEventSourceKeyState(int state, ushort key);
         [DllImport(CG)] public static extern ulong CGEventSourceFlagsState(int state);
         [DllImport(CG)] public static extern uint CGEventSourceCounterForEventType(int state, uint type);
         [DllImport(CG)] public static extern int CGDisplayHideCursor(uint display);
@@ -266,6 +290,7 @@ namespace FlyingSwordTrail
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern CGPoint SendRetPoint(IntPtr obj, IntPtr sel);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendBool(IntPtr obj, IntPtr sel, [MarshalAs(UnmanagedType.I1)] bool v);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendLong(IntPtr obj, IntPtr sel, long v);
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendDouble(IntPtr obj, IntPtr sel, double v);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendPoint(IntPtr obj, IntPtr sel, CGPoint p);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendRect(IntPtr obj, IntPtr sel, CGRect r, [MarshalAs(UnmanagedType.I1)] bool display);
 
@@ -290,6 +315,7 @@ namespace FlyingSwordTrail
         public static void Release(IntPtr obj) { SendVoid(obj, sel_registerName("release")); }
         public static void Send(IntPtr obj, string sel, bool v) { SendBool(obj, sel_registerName(sel), v); }
         public static void Send(IntPtr obj, string sel, long v) { SendLong(obj, sel_registerName(sel), v); }
+        public static void SetAlpha(IntPtr win, double value) { SendDouble(win, sel_registerName("setAlphaValue:"), value); }
         public static void SetTopLeft(IntPtr win, CGPoint p) { SendPoint(win, sel_registerName("setFrameTopLeftPoint:"), p); }
         public static void SetFrame(IntPtr win, CGRect r) { SendRect(win, sel_registerName("setFrame:display:"), r, true); }
     }
