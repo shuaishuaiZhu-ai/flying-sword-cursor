@@ -17,7 +17,7 @@
   <ItemGroup>
     <!-- Effects, gestures and themes: the same file as the Windows build. -->
     <Compile Include="../src/FlyingSwordTrail.cs" />
-    <Compile Include="../src/HeavenFinale.cs" />
+    <Compile Include="../src/Heaven*.cs" />
     <Compile Include="*.cs" />
   </ItemGroup>
   <ItemGroup>

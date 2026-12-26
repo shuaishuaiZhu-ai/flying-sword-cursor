@@ -482,7 +482,7 @@ namespace FlyingSwordTrail
             AddFormation(array, "八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)", ArrayFormation.BaguaTiangang);
             AddFormation(array, "五行圣剑大阵 (50剑 · 五芒阵盘五剑齐聚)", ArrayFormation.FiveElements);
             AddFormation(array, "大庚剑阵 · 凡人72剑 (青竹蜂云剑+辟邪金雷+落花)", ArrayFormation.HeavenCrown);
-            AddFormation(array, "万剑归宗 · 长版 26 秒（三重剑轮 · 天剑破阵）", ArrayFormation.MyriadSwords);
+            AddFormation(array, "万剑归宗 · 长版 41 秒（大庚剑阵 · 一剑开天）", ArrayFormation.MyriadSwords);
             menu.Add(new NativeMenuItemSeparator());
 
             NativeMenu mode = Sub(menu, "剑尾模式");

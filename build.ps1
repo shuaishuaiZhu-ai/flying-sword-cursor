@@ -34,9 +34,9 @@ $source = @(
     "/reference:System.Drawing.dll",
     "/reference:System.IO.Compression.dll",
     "/reference:System.Web.Extensions.dll",
-    "$proj\src\FlyingSwordTrail.cs",
-    "$proj\src\HeavenFinale.cs"
+    "$proj\src\FlyingSwordTrail.cs"
 )
+$source += (Get-ChildItem "$proj\src\Heaven*.cs" -File).FullName
 
 Write-Host "[3/4] Compiling FlyingSwordTrail.exe (.NET Framework 4.8 WPF)..."
 & $csc "/out:$proj\FlyingSwordTrail.exe" $source
