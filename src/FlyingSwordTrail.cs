@@ -20,8 +20,8 @@ using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
 
-[assembly: AssemblyFileVersion("1.0.7.0")]
-[assembly: AssemblyInformationalVersion("1.0.7")]
+[assembly: AssemblyFileVersion("1.0.8.0")]
+[assembly: AssemblyInformationalVersion("1.0.8")]
 #endif
 
 namespace FlyingSwordTrail
