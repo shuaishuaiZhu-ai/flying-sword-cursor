@@ -74,7 +74,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-        with: { persist-credentials: false, fetch-depth: 2 }
+        with: { persist-credentials: false, fetch-depth: 3 }
       - shell: powershell
         run: |
           git rev-parse HEAD

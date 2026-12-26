@@ -135,6 +135,8 @@ func login() {
   pickFromEnd(2, "9_menu_login2"); for _ in 0..<20 where !FileManager.default.fileExists(atPath: plist) { nap(0.5) }
   check("login-item-on", FileManager.default.fileExists(atPath: plist))
   pickFromEnd(1, "9_menu_quit"); nap(1); check("menu-quit", run("/usr/bin/pgrep", ["-f", bin]) == "")
+  // Both versions use the same job label. Removing the plist alone leaves that label registered.
+  run("/bin/launchctl", ["unload", plist])
   try? FileManager.default.removeItem(atPath: plist)
 }
 let app = NSApplication.shared; app.setActivationPolicy(.regular)
