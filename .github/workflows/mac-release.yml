@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 9e26ad0eb9923b55f2687d078a880c0b7f33ad63
+          ref: 9958c25c8cda2fb2d46275dcf3fd0956ec69a9ec
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
@@ -78,7 +78,7 @@ jobs:
       - shell: powershell
         run: |
           git rev-parse HEAD
-          git diff --exit-code 9e26ad0eb9923b55f2687d078a880c0b7f33ad63 -- src mac effects cursors large build.ps1 FlyingSwordTrail.exe
+          git diff --exit-code 9958c25c8cda2fb2d46275dcf3fd0956ec69a9ec -- src mac effects cursors large build.ps1 FlyingSwordTrail.exe
           if ($LASTEXITCODE) { exit 1 }
           .\build.ps1 -SkipCursors
           if ($LASTEXITCODE) { exit 1 }

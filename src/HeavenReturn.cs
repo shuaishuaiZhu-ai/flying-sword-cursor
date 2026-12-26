@@ -100,6 +100,8 @@ namespace FlyingSwordTrail
                             * Step(1.57, 1.92, earlier) * Step(Landing, Landing - .075, earlier) * Step(5.12, 4.55, age);
                         if (k > 0)
                         {
+                            // Keep the jade wake legible on a light desktop once the lake fades.
+                            if (j == 0) Glow(79, p, 76, DeepJade, strength * Step(3.21, 3.73, age) * Math.Min(1.2, (p - prev).Length / 14));
                             Line(80, prev, p, j == 0 ? 3 : 1.29, j == 0 ? White : j % 2 != 0 ? Jade : Gold, strength);
                             if (j == 0) Line(80, prev, p, 24, Jade, strength * .29);
                         }

@@ -123,10 +123,11 @@ namespace FlyingSwordTrail
 
         // Intensity and hue share one texture, so every spark in a shower can share a draw call.
         private const int Shades = 16, Tile = 64;
+        private const int DeepJade = 0x032630;
         private static readonly int[] Hues =
         {
             Gold, Amber, Jade, Ice, Pale, White, 0xffce66, 0x94fff1,
-            0x409ab7, 0xff5721, 0x9eaaff, 0xcffee2
+            0x409ab7, 0xff5721, 0x9eaaff, 0xcffee2, DeepJade
         };
 
         private static int Hue(int color)
