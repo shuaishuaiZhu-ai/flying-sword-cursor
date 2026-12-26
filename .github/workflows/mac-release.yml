@@ -1,0 +1,173 @@
+name: Verify Windows and macOS packages for v1.0.8
+on:
+  push:
+    branches: [ci/check-108]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, arch: arm64 }
+          - { os: macos-15-intel, arch: x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9e26ad0eb9923b55f2687d078a880c0b7f33ad63
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Package the release commit
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          sw_vers
+          ./mac/build.sh ${{ matrix.arch }}
+          shasum -a 256 mac/dist/FlyingSword-mac-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: mac/dist/FlyingSword-mac-${{ matrix.arch }}.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, arch: arm64 }
+          - { os: macos-26, arch: arm64 }
+          - { os: macos-15-intel, arch: x64 }
+          - { os: macos-15-intel, arch: x64, trial: "-2" }
+          - { os: macos-15-intel, arch: x64, trial: "-3" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: package
+      - name: Check extracted release archive on a clean desktop
+        run: bash ci/verify.sh ${{ matrix.arch }} | tee mac-test.log
+        shell: bash
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checks-${{ matrix.os }}${{ matrix.trial }}
+          path: |
+            mac-test.log
+            out
+          retention-days: 2
+  build-win:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 2 }
+      - shell: powershell
+        run: |
+          git rev-parse HEAD
+          git diff --exit-code 9e26ad0eb9923b55f2687d078a880c0b7f33ad63 -- src mac effects cursors large build.ps1 FlyingSwordTrail.exe
+          if ($LASTEXITCODE) { exit 1 }
+          .\build.ps1 -SkipCursors
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item FlyingSwordTrail.exe dist
+          foreach ($exe in @("dist\FlyingSword.exe", "dist\FlyingSwordTrail.exe")) {
+            $v = (Get-Item $exe).VersionInfo
+            if ($v.ProductVersion -ne '1.0.8' -or $v.FileVersion -ne '1.0.8.0') { throw "Unexpected version in $exe" }
+          }
+          Get-FileHash dist\*.exe | Format-List
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /EHsc /MT /D_CRT_SECURE_NO_WARNINGS /Fe:dist\shape.exe wt\shape.cpp"
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: win, path: "dist/*.exe", compression-level: 0, retention-days: 3 }
+  windows:
+    needs: build-win
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, script: run }
+          - { os: windows-2025, script: run }
+          - { os: windows-11-arm, script: run }
+          - { os: windows-11-arm, script: refresh }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: win, path: exe }
+      - name: Wait for the first-login WSL dialog to close on ARM
+        if: matrix.os == 'windows-11-arm'
+        shell: powershell
+        run: |
+          $end = (Get-Date).AddSeconds(195)
+          $seen = $false
+          while ((Get-Date) -lt $end) {
+            $wsl = Get-Process wsl -ErrorAction SilentlyContinue
+            if ($wsl -and -not $seen) { "WSL started"; $seen = $true }
+            if ($seen -and -not $wsl) { "WSL exited"; break }
+            Start-Sleep -Seconds 2
+          }
+          "WSL observed = $seen, still running = $([bool](Get-Process wsl -ErrorAction SilentlyContinue))"
+      - name: Check all formations and gesture detection in the release assembly
+        shell: powershell
+        run: |
+          Get-FileHash exe\*.exe | Format-List
+          $fw = @("Framework64","FrameworkArm64") | ForEach-Object { "C:\Windows\Microsoft.NET\$_\v4.0.30319" } | Where-Object { Test-Path "$_\csc.exe" } | Select-Object -First 1
+          & "$fw\csc.exe" /nologo /target:exe /out:exe\Check.exe /reference:exe\FlyingSword.exe wt\Check.cs
+          if ($LASTEXITCODE) { exit 1 }
+          & .\exe\Check.exe "$PWD"
+          if ($LASTEXITCODE) { exit 1 }
+          $p = Start-Process .\exe\FlyingSword.exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit 1 }
+          "Self-test process passed"
+      - name: Drive Windows desktop
+        shell: powershell
+        run: |
+          Copy-Item exe\FlyingSwordTrail.exe . -Force
+          .\wt\${{ matrix.script }}.ps1
+          exit $LASTEXITCODE
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checks-${{ matrix.os }}-${{ matrix.script }}
+          path: out
+          retention-days: 2
+  esc:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4]
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-x64
+          path: p108
+      - name: Fetch the released v1.0.6
+        run: |
+          mkdir p106
+          curl -fsSL --retry 3 -o p106/FlyingSword-mac-x64.zip https://github.com/shuaishuaiZhu-ai/flying-sword-cursor/releases/download/v1.0.6/FlyingSword-mac-x64.zip
+      - name: Esc with the sword app in front
+        run: bash ci/esc.sh | tee esc.log
+        shell: bash
