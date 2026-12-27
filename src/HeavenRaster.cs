@@ -139,12 +139,36 @@ namespace FlyingSwordTrail
             }
         }
 
+        // Only an integer-aligned 1:1 copy can bypass WPF's second bilinear pass.
+        private bool PixelAligned(DrawLayer layer, double w, double h)
+        {
+            PresentationSource source = PresentationSource.FromVisual(layer);
+            if (source == null || !(source.RootVisual is TrailOverlayWindow)) return false;
+            Transform transform = layer.TransformToAncestor(source.RootVisual) as Transform;
+            if (transform == null) return false;
+            Matrix m = transform.Value * source.CompositionTarget.TransformToDevice;
+            return m.M12 == 0 && m.M21 == 0 && w * m.M11 == Width && h * m.M22 == Height
+                && m.OffsetX == Math.Round(m.OffsetX) && m.OffsetY == Math.Round(m.OffsetY);
+        }
+
         internal void Present(DrawLayer layer, double w, double h)
         {
             if (_tris.Count == 0) return;
             Parallel.For(0, _bands.Length, Paint);
             _frame.WritePixels(new Int32Rect(0, 0, Width, Height), _pixels, Width * 4, 0);
-            using (DrawingContext dc = layer.Open()) dc.DrawImage(_frame, new Rect(0, 0, w, h));
+            Rect bounds = new Rect(0, 0, w, h);
+            using (DrawingContext dc = layer.Open())
+            {
+                if (PixelAligned(layer, w, h))
+                {
+                    // Keep the sampling mode local to this frame. Other effects reuse the layer.
+                    DrawingGroup copy = new DrawingGroup();
+                    RenderOptions.SetBitmapScalingMode(copy, BitmapScalingMode.NearestNeighbor);
+                    copy.Children.Add(new ImageDrawing(_frame, bounds));
+                    dc.DrawDrawing(copy);
+                }
+                else dc.DrawImage(_frame, bounds);
+            }
             _tris.Clear();
         }
 

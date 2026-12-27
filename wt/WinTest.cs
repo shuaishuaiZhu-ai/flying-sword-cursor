@@ -401,8 +401,8 @@ public static class WinTest
         Console.WriteLine("INFO long formation frames " + drawn + " in 20 s, render tier " + (System.Windows.Media.RenderCapability.Tier >> 16));
         Check("long formation still active at 20 s", engine.ArrayEffect.IsActive, "");
         Check("all long formation snapshots captured", next == times.Length, next.ToString());
-        Check("long formation duration", engine.ArrayEffect.Duration == 41.0, engine.ArrayEffect.Duration.ToString());
-        foreach (double t in new double[] { 21.1, 22.95, 25.2, 26.2, 29.8, 33.1, 34.8, 35.5, 37.8, 40.0 })
+        Check("long formation duration", engine.ArrayEffect.Duration == 46.0, engine.ArrayEffect.Duration.ToString());
+        foreach (double t in new double[] { 21.1, 22.95, 25.2, 26.2, 29.8, 32.0, 33.1, 34.8, 35.5, 37.7, 37.8, 38.6, 40.0, 41.0, 42.8, 45.0 })
         {
             await Task.Delay(Math.Max(0, (int)(t * 1000 - watch.Elapsed.TotalMilliseconds)));
             using (Bitmap shot = Shot("finale_" + (int)(t * 100)))
@@ -413,9 +413,9 @@ public static class WinTest
                     Color a = calm.GetPixel(x, y), b = shot.GetPixel(x, y);
                     if (Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B) >= 60) changed++;
                 }
-                // At 40 s only the returning sword and its trail remain.
+                // At 45 s only the returning sword and its trail remain.
                 double total = Math.Ceiling((shot.Height - 60) / 4.0) * Math.Ceiling(shot.Width / 4.0);
-                Check("finale visible at " + t + " s", engine.ArrayEffect.IsActive && changed > (t < 39.5 ? total / 2 : 1000.0 / 16), changed.ToString());
+                Check("finale visible at " + t + " s", engine.ArrayEffect.IsActive && changed > (t < 44.5 ? total / 2 : 1000.0 / 16), changed.ToString());
             }
         }
         await Task.Delay(3000);

@@ -37,13 +37,24 @@ void Draw(MonitorInfoData m, double t)
 foreach (var theme in themes.Values)
 {
     Check(File.Exists(Path.Combine(root, "effects", "giant_" + theme.Key + ".png")), "missing blade");
+    string blade = Path.Combine(root, "effects", "blade_" + theme.Key);
+    Check(File.Exists(blade + ".png"), "missing blade texture for " + theme.Key);
+    Check(new FileInfo(blade + ".mesh").Length == 1537 * 36 * sizeof(float), "invalid blade sections for " + theme.Key);
     foreach (var m in screens)
     {
         effect.Trigger(m.Left + m.Width / 2, m.Top + m.Height / 2, 0,
             ArrayFormation.MyriadSwords, theme, themes, new() { m });
-        Check(effect.Duration == 41, "long duration");
-        foreach (double t in new[] { 4.25, 6.65, 7.15, 10.3, 13.1, 17.8, 19.4, 22.45, 25.86,
-                                    26.2, 29.8, 33.1, 34.8, 35.05, 35.29, 35.45, 36.75, 39.8, 40.42 })
+        Check(effect.Duration == 46, "long duration");
+        // Keep the original checkpoints and cover the slower seals, core strike and return.
+        foreach (double t in new[]
+        {
+            4.25, 6.65, 7.15, 10.3, 13.1, 17.8, 19.4, 21.65320076, 22.45, 22.65, 23.11985673, 24.23, 25.86,
+            26.2, 26.21388692, 26.53664874, 27.14761815, 27.6756145, 29.75424152, 29.8, 30.36960405,
+            32.26009261, 32.67, 33.1, 33.18409816, 34.00483406, 34.79043349, 34.8, 35.05, 35.07752241,
+            35.29, 35.45, 36.75, 36.90137533, 37.36563991, 37.65, 37.68333333, 37.7, 37.71666667,
+            37.73333333, 37.75, 37.8, 38.03333333, 38.16368461, 38.47400625, 38.6, 38.8700924, 39.46424571,
+            39.8, 39.96854452, 40.35988958, 40.42, 40.99351545, 41.0, 42.6, 43.9, 44.73, 44.8, 45.42, 45.5
+        })
         {
             effect.Update(t);
             Draw(m, t);
@@ -56,13 +67,13 @@ foreach (var theme in themes.Values)
                 Check(mesh.TriangleIndices.All(i => i >= 0 && i < mesh.Positions.Count), "invalid index at " + t);
             }
         }
-        effect.Update(40.999);
+        effect.Update(45.999);
         Check(effect.IsActive, "early finish");
-        effect.Update(41);
-        Draw(m, 41);
+        effect.Update(46);
+        Draw(m, 46);
         Check(!effect.IsActive && !Meshes(layers.Lake).Any() && !Meshes(layers.Swords).Any(), "residual geometry");
     }
-    Console.WriteLine($"PASS {theme.Key} 6 layouts, overlap, geometry and 41 s exit");
+    Console.WriteLine($"PASS {theme.Key} 6 layouts, overlap, geometry and 46 s exit");
 }
 
 // Throw the pointer across the seam twice and move again throughout the landing.
@@ -73,13 +84,13 @@ foreach (var target in new[] { primary, portrait })
     effect.Trigger(960, 540, 0, ArrayFormation.MyriadSwords, themes["qingming"], themes, new() { primary, portrait });
     for (int i = 0; i <= 212; i++)
     {
-        double t = 37 + i / 60.0;
+        double t = 42 + i / 60.0;
         var screen = i < 110 ? primary : i < 145 ? portrait : i < 190 ? primary : target;
         effect.PointerX = screen.Left + 280 + 2 * i;
         effect.PointerY = screen.Top + 640 - i;
         Draw(screen == primary ? portrait : primary, t);
         Draw(screen, t);
-        if (t < 40.4) continue;
+        if (t < 45.4) continue;
         // Only the cursor uses a whole 0..1 bitmap on one quad at landing.
         var cursor = Meshes(layers.Swords).Single(m => m.Positions.Count == 4 &&
             m.TextureCoordinates[0].X == 0 && m.TextureCoordinates[2].X == 1);

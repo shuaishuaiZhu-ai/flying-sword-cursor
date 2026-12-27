@@ -108,17 +108,17 @@ func long() {
   warp(cx + 110, cy)
   let start = Date(), c = cpu(a.processIdentifier)
   var times = [4.0, 8.4, 14.2, 17.0, 18.5, 20.8, 21.7, 22.6]
-  if !legacy { times += [24.6, 26.2, 29.8, 33.1, 34.8, 35.5, 37.8] }
+  if !legacy { times += [24.6, 26.2, 29.8, 32.0, 33.1, 34.8, 35.5, 37.8, 38.6, 40.0, 41.0, 42.8] }
   for (i, t) in times.enumerated() {
     nap(max(0, t - Date().timeIntervalSince(start))); let n = changed(base, snapshot("long_\(i)"))
     check("long-visible-\(i)", n > 15000, "at \(Date().timeIntervalSince(start)) s, changed pixels \(n)")
   }
   say("RESULT long-cpu \((cpu(a.processIdentifier) - c) / Date().timeIntervalSince(start) * 100)%")
   // The desktop returns during the final two seconds of both formations.
-  nap(max(0, (legacy ? 24.6 : 39.6) - Date().timeIntervalSince(start)))
+  nap(max(0, (legacy ? 24.6 : 44.6) - Date().timeIntervalSince(start)))
   let returning = changed(base, snapshot("long_return"))
   check("long-return", returning > 300, "changed pixels \(returning)")
-  nap(max(0, (legacy ? 26.2 : 41.0) + 3.0 - Date().timeIntervalSince(start)))
+  nap(max(0, (legacy ? 26.2 : 46.0) + 3.0 - Date().timeIntervalSince(start)))
   let left = changed(base, snapshot("long_after")); check("long-ends", left < 300, "changed pixels \(left)")
   check("long-alive", !a.isTerminated); a.terminate(); nap(3); try? FileManager.default.removeItem(atPath: file)
 }

@@ -127,7 +127,7 @@ namespace FlyingSwordTrail
                 // The hot spot is (8,8) on each 160 x 160 cursor image.
                 double size = len / 1.27;
                 Sprite(81, _art.Cursor, tip - dir * (.45 * Math.Sqrt(2) * size), size, size,
-                    Math.Atan2(dir.Y, dir.X) + .75 * Pi, morph * Step(5.19, 4.92, age));
+                    Math.Atan2(dir.Y, dir.X) + .75 * Pi, morph * Step(5.422, 5.08, age));
             }
             Glow(82, tip, 48, Jade, power * 1.14);
             if (power > .04)
@@ -170,11 +170,31 @@ namespace FlyingSwordTrail
             double depth = Math.Max(0, 820 - tip.Y);
             V mirror = tip + new V(0, 2 * depth + 22);
             Glow(79, mirror, .53 * length, Jade, .69 * light, 28);
-            for (int i = 0; i < 22; i++)
+            for (int i = 0; i < 44; i++)
             {
-                double u = i / 22.0, wave = .5 + .5 * Math.Sin(i * 15.9 + age * 18);
-                V p = mirror + new V(-u * length * dir.X + 8 * wave, u * (dir.Y * length + 96));
-                Glow(79, p, 26 + 77 * wave, i % 5 == 0 ? Pale : Jade, light * (.39 + .37 * wave), 1.9 + 4 * wave);
+                double u = (i + Rnd(i + .37)) / 44, wave = .5 + .5 * Math.Sin(i * 15.9 + age * 18);
+                V p = mirror + new V(-u * length * dir.X + 23 * (wave - .5),
+                    u * (dir.Y * length + 39) + 16 * (Rnd(i + 4.2) - .5));
+                Glow(79, p, 16 + 73 * wave, i % 5 == 0 ? Pale : Jade,
+                    light * (.18 + .39 * wave) * (1 - .55 * u), 2 + 5 * wave);
+            }
+            // The wake spreads from earlier contact points even as the sword banks away.
+            for (int i = 0; i < 54; i++)
+            {
+                double launch = 2.76 + .009 * i, dt = age - launch;
+                if (dt <= 0 || dt >= .41) continue;
+                V tangent;
+                double len;
+                V origin = Fly(launch, out tangent, out len);
+                double power = light * Range(2.76, 2.94, 3.14, 3.24, launch) * Step(.41, .035, dt) * Step(3.36, 3.21, age);
+                double spread = 6 + 265 * dt;
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    V p = new V(origin.X - 116 * dt, Math.Max(820, origin.Y) + 23 + side * spread * (.81 + .35 * Rnd(i + side * .3)));
+                    double crest = power * (.34 + .65 * Rnd(i + side * 3.1));
+                    Glow(79, p, 51 + 63 * dt, Ice, .46 * crest, 11 + 22 * dt);
+                    Glow(79, p, 17 + 28 * Rnd(i + .9), side > 0 ? Pale : White, crest, 3.4);
+                }
             }
             for (int i = 0; i < 78; i++)
             {

@@ -727,8 +727,11 @@ namespace FlyingSwordTrail
             {
                 BitmapSource image = Load(EffectPath(id));
 #if !MAC
-                // Convert opaque backgrounds before the first 3D upload.
-                if (image != null && (id == "skylake" || id == "ceiling" || id == "relief"))
+                // Convert large textures before the first 3D upload.
+                if (image != null && (id == "skylake" || id == "relief" || id == "vortex.jpg" ||
+                    id == "bowl.jpg" || id == "whole.jpg" ||
+                    id == "seaway.jpg" || id == "vault" || id == "shelf" || id == "scud" ||
+                    id == "shore.jpg"))
                 {
                     int w = image.PixelWidth, h = image.PixelHeight;
                     byte[] px = new byte[w * h * 4];
@@ -1048,6 +1051,37 @@ namespace FlyingSwordTrail
             }
         }
 
+        /// <summary>A grid with its own brightness at every vertex. NaN hides the cells around a vertex.</summary>
+#if MAC
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+#endif
+        public void AddSheet(Point[] points, Point[] uv, double[] light, int first, int cols, int rows)
+        {
+            if (_material == null) return;
+            int b = _pos.Count - first;
+            double z = Math.Min(45.0, _rows++ * 0.004), right = Visual.Viewport.Width, bottom = Visual.Viewport.Height;
+            for (int i = first; i < first + cols * rows; i++)
+            {
+                bool shown = !double.IsNaN(light[i]);
+                _pos.Add(shown ? new Point3D(points[i].X, -points[i].Y, z) : new Point3D(0, 0, z));
+                _uv.Add(uv[i]);
+                _light.Add(LightNormal(shown ? light[i] : 0));
+            }
+            for (int y = 1; y < rows; y++)
+            {
+                for (int x = 1; x < cols; x++)
+                {
+                    int d = first + y * cols + x, c = d - 1, q = d - cols, p = q - 1;
+                    if (double.IsNaN(light[p] + light[q] + light[c] + light[d])) continue;
+                    Point e = points[p], f = points[q], g = points[c], h = points[d];
+                    if ((e.X < 0 && f.X < 0 && g.X < 0 && h.X < 0) || (e.X > right && f.X > right && g.X > right && h.X > right) ||
+                        (e.Y < 0 && f.Y < 0 && g.Y < 0 && h.Y < 0) || (e.Y > bottom && f.Y > bottom && g.Y > bottom && h.Y > bottom)) continue;
+                    _idx.Add(b + p); _idx.Add(b + c); _idx.Add(b + q);
+                    _idx.Add(b + q); _idx.Add(b + c); _idx.Add(b + d);
+                }
+            }
+        }
+
         // Near-zero screen heights can stall software texture sampling for seconds.
 #if MAC
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -1273,7 +1307,11 @@ namespace FlyingSwordTrail
                 // Loose swords hang around the wheel: small ones behind it, large ones in front.
                 List<SwordDef> loose = AddRing(theme, 1, 34, 0.5, 700, -260, 4, 430, 0.07);
                 List<SwordDef> near = AddRing(theme, 3, 18, 0.3, 860, 130, 8, 500, 0.05);
-                if (formation == ArrayFormation.MyriadSwords) _passingSword = near[5];
+                if (formation == ArrayFormation.MyriadSwords)
+                {
+                    _passingSword = wheel[HeavenScene.LeadSlot];
+                    for (int i = 0; i < wheel.Count; i++) wheel[i].LaunchDelay = HeavenScene.Sally(i) - _launch;
+                }
                 loose.AddRange(near);
                 for (int i = 0; i < loose.Count; i++)
                 {
@@ -1432,29 +1470,10 @@ namespace FlyingSwordTrail
             }
             layers.Swords.Raster = layers.Lake.Raster = raster;
 #endif
-            // While the last swords pass the lens, reveal the lake underneath the original layers.
-            if (Formation == ArrayFormation.MyriadSwords && age >= HeavenScene.Overlap)
-            {
-                StripMesh mesh = age < CrownDuration ? layers.Lake : layers.Swords;
-                if (age >= CrownDuration)
-                {
-                    layers.Lake.Clear(); layers.Back.Clear(); layers.ArrayFront.Clear();
-                }
-                _scene.Draw(mesh, assets.Heaven(Theme), originX, originY, scaleX, scaleY, width, height, age, PointerX, PointerY);
-                if (age >= CrownDuration)
-                {
-#if !MAC
-                    if (raster != null) raster.Present(layers.Back, width, height);
-#endif
-                    return;
-                }
-            }
-            else layers.Lake.Clear();
-
             double windUp = Clamp((age - (_launch - WindUp)) / WindUp, 0.0, 1.0);
             double sinceLaunch = age - _launch;
             double open = EaseOut(age / 0.9);
-            bool heaven = IsDaGeng(Formation);
+            bool heaven = IsDaGeng(Formation), diving = Formation == ArrayFormation.MyriadSwords && age >= HeavenScene.Breakout;
             double linger = heaven ? 0.50 : 0.12; // the wheel comes apart sword by sword, so its light stays longer
             double fade = Clamp(age / 0.25, 0.0, 1.0) * Clamp(1.0 - (sinceLaunch - linger) / 0.65, 0.0, 1.0);
             // Energy drives every glow: it peaks at ignition, at lock and at launch, and dips while the swords wind up.
@@ -1475,6 +1494,14 @@ namespace FlyingSwordTrail
                 yaw = (-20.0 * (1.0 - Smooth((age - 2.9) / 1.7)) - 24.0 * side + 5.0 * Math.Sin(age * 0.8)) * Math.PI / 180.0;
                 push = 0.50 + 0.66 * near + 0.10 * Smooth((age - 4.0) / 1.9) + 0.22 * EaseOut(sinceLaunch / 0.9);
                 shiftX = -300.0 * side;
+                if (diving)
+                {
+                    // The camera follows the first sword through the hub.
+                    double level = 1 - Smooth((age - HeavenScene.Breakout) / .2);
+                    push *= HeavenScene.Dive(age);
+                    tilt *= level;
+                    yaw *= level;
+                }
             }
             _st = Math.Sin(tilt); _ct = Math.Cos(tilt); _sy = Math.Sin(yaw); _cyaw = Math.Cos(yaw);
             double shake = 9.0 * Pulse(age, _lock, 0.35) + (heaven ? 9.0 : 24.0) * Pulse(age, _launch, 0.55);
@@ -1484,13 +1511,31 @@ namespace FlyingSwordTrail
             _cx = (CenterX - originX) * scaleX + _pan + shake * Math.Sin(age * 71.0) * scaleX;
             _cy = (CenterY - originY) * scaleY + shake * Math.Cos(age * 83.0) * scaleX;
 
+            layers.Lake.Clear();
+            if (diving && age >= HeavenScene.Cleared)
+            {
+                layers.Back.Clear(); layers.ArrayFront.Clear();
+                // The lake stays behind the pursuing swords until the last of the wheel has passed.
+                StripMesh lake = age < CrownDuration ? layers.Lake : null;
+                _scene.Draw(layers.Swords, false, lake, assets.Heaven(Theme), originX, originY, scaleX, scaleY, width, height, age, PointerX, PointerY);
+#if !MAC
+                if (raster != null) raster.Present(layers.Back, width, height);
+#endif
+                return;
+            }
+
+            // Windows on other screens never show the scene, so their veil has to fade.
+            bool beside = diving && (_cx < 0 || _cx >= width || _cy < 0 || _cy >= height);
             layers.Swords.Begin(width, height);
 #if !MAC
             _planes = raster == null ? null : layers.Swords;
 #endif
-            using (DrawingContext dc = layers.Back.Open()) DrawBackdrop(dc, assets, age, open, fade, energy, windUp);
+            using (DrawingContext dc = layers.Back.Open()) DrawBackdrop(dc, assets, age, open, fade, energy, windUp, beside);
             DrawSwords(layers.Swords, assets, age, fade, energy, windUp, width, height);
-            using (DrawingContext dc = layers.ArrayFront.Open()) DrawForeground(dc, assets, age, open, fade, energy, windUp, width, height);
+            using (DrawingContext dc = layers.ArrayFront.Open())
+                DrawForeground(dc, assets, age, open, diving ? fade * (1 - Smooth((age - HeavenScene.Breakout) / .16)) : fade, energy, windUp, width, height);
+            // The hole torn by the first sword opens in front of the wheel.
+            if (diving) _scene.Draw(layers.Swords, true, null, assets.Heaven(Theme), originX, originY, scaleX, scaleY, width, height, age, PointerX, PointerY);
 #if !MAC
             _planes = null;
             if (raster != null) raster.Present(layers.Back, width, height);
@@ -1582,6 +1627,27 @@ namespace FlyingSwordTrail
                 Normalize(ref p.Ax, ref p.Ay, ref p.Az);
             }
 
+            // The first sword parts the ranks before the others peel away from their slots.
+            if (d.Wheel && Formation == ArrayFormation.MyriadSwords && t > HeavenScene.Thrust)
+            {
+                double strike = t - HeavenScene.Thrust;
+                double lane = d.Angle + d.Spin * HeavenScene.Thrust + .7;
+                double side = Math.Cos(lane - .18) < 0 ? -1 : 1;
+                double lag = .5 + .5 * Math.Cos(9 * lane + .47 * Math.Sin(13 * lane));
+                double rise = Smooth((strike - .018 * lag) / .153);
+                double pitch = .68 * rise * (.84 * Math.Sin(7 * lane) + .36 * Math.Cos(17 * lane));
+                double shift = 193 * rise * side * (.74 + .51 * lag);
+                double radial = 37 * rise * (.85 + .47 * Math.Sin(lane * 23));
+                p.Hx += shift + ca * radial;
+                p.Hy += shift * .18 + sa * radial;
+                p.Hz += rise * (230 * Math.Cos(13 * lane) + 37);
+                double ax = p.Ax * Math.Cos(pitch) - p.Ay * Math.Sin(pitch);
+                p.Ay = p.Ax * Math.Sin(pitch) + p.Ay * Math.Cos(pitch);
+                p.Ax = ax;
+                p.Az += .4 * rise * Math.Sin(4 * lane);
+                Normalize(ref p.Ax, ref p.Ay, ref p.Az);
+            }
+
             // Guard direction: tangent, rolled about the blade. Two half-turns run around the ring like a wave.
             double turn = d.Angle / (2.0 * Math.PI);
             turn -= Math.Floor(turn);
@@ -1600,31 +1666,7 @@ namespace FlyingSwordTrail
             Rotate(ref p.Hx, ref p.Hy, ref p.Hz);
             Rotate(ref p.Ax, ref p.Ay, ref p.Az);
             Rotate(ref p.Bx, ref p.By, ref p.Bz);
-            if (d == _passingSword && t > _launch) SweepPastLens(ref p, t - _launch);
             return true;
-        }
-
-        // A loose sword from the upper left crosses the disappearing wheel on the way to the lake.
-        private static void SweepPastLens(ref Pose p, double age)
-        {
-            double k = Smooth((age - .08) / .28), t = age - .72;
-            double x = 3300 * t + 2400 * t * t;
-            double y = .49 * x - 12 + 420 * t * t;
-            double z = 758 + 310 * t - 1010 * t * t;
-            p.Hx += (x - p.Hx) * k;
-            p.Hy += (y - p.Hy) * k;
-            p.Hz += (z - p.Hz) * k;
-            double dx = 3300 + 4800 * t, dy = .49 * dx + 840 * t, dz = 310 - 2020 * t;
-            Normalize(ref dx, ref dy, ref dz);
-            p.Ax += (dx - p.Ax) * k;
-            p.Ay += (dy - p.Ay) * k;
-            p.Az += (dz - p.Az) * k;
-            Normalize(ref p.Ax, ref p.Ay, ref p.Az);
-            double roll = 2.65 * t, side = Math.Max(1e-6, Math.Sqrt(p.Ax * p.Ax + p.Ay * p.Ay));
-            double across = Math.Cos(roll) / side, depth = p.Az * Math.Sin(roll) / side;
-            p.Bx = -p.Ay * across - p.Ax * depth;
-            p.By = p.Ax * across - p.Ay * depth;
-            p.Bz = side * Math.Sin(roll);
         }
 
         private void DrawSwords(StripMesh mesh, ArrayAssets assets, double age, double fade, double energy, double windUp, double width, double height)
@@ -1635,6 +1677,8 @@ namespace FlyingSwordTrail
                 Drawn s = new Drawn();
                 s.Def = _defs[i];
                 if (!GetPose(s.Def, age, out s.P) || s.P.Hz > NearLimit) continue;
+                // The scene draws the first sword from the moment it leaves its slot.
+                if (s.Def == _passingSword && age >= HeavenScene.Breakout) continue;
                 s.Len = s.Def.Len;
                 double tz = Math.Min(NearLimit, s.P.Hz + s.P.Az * s.Def.Len);
                 s.Depth = s.P.Hz + tz;
@@ -1648,14 +1692,26 @@ namespace FlyingSwordTrail
             bool heaven = IsDaGeng(Formation);
             mesh.ClipAtLens = Formation == ArrayFormation.MyriadSwords && age >= HeavenScene.Overlap;
             // Upload at most one texture per frame before the lake becomes visible.
-            if (Formation == ArrayFormation.MyriadSwords && age > 1 + _upload * .38 && age < HeavenScene.Overlap
+            if (Formation == ArrayFormation.MyriadSwords && age > 1 + _upload * .09 && age < HeavenScene.Overlap
                 && _cx >= 0 && _cy >= 0 && _cx < width && _cy < height)
             {
                 ArrayAssets.HeavenArt art = assets.Heaven(Theme);
                 if (art != null && _upload < art.Upload.Length) mesh.Preload(art.Upload[_upload++]);
             }
+            // The camera enters the cloud bank before the first sword tears the wheel apart.
+            if (Formation == ArrayFormation.MyriadSwords && age > HeavenScene.Thrust - .11
+                && _cx >= 0 && _cy >= 0 && _cx < width && _cy < height)
+            {
+                double rush = Smooth((age - HeavenScene.Thrust + .11) / .188);
+                double reach = Math.Max(Math.Max(_cx, width - _cx), Math.Max(_cy, height - _cy));
+                double r = reach * (1.03 + .16 * rush + .78 * Smooth((age - HeavenScene.Thrust) / .28));
+                mesh.BeginBatch(assets.Heaven(Theme).Vortex, rush);
+                mesh.AddRow(true, _cx, _cy - r, r, 0, new Point(0, 0), new Point(1, 0));
+                mesh.AddRow(false, _cx, _cy + r, r, 0, new Point(0, 1), new Point(1, 1));
+                mesh.EndBatch();
+            }
             if (heaven) DrawWheelLight(mesh, assets, age, fade, energy);
-            ArrayAssets.HeavenArt close = _passingSword != null && age > _launch + .36 ? assets.Heaven(Theme) : null;
+            if (Formation == ArrayFormation.MyriadSwords) DrawGathering(mesh, assets, age, fade, true);
             bool heartDone = !heaven, discsDone = heaven;
             int from = 0;
             while (from < _drawn.Count)
@@ -1687,21 +1743,21 @@ namespace FlyingSwordTrail
                 {
                     Drawn s = _drawn[i];
                     double mid = Clamp(s.P.Hz + s.P.Az * s.Def.Len * 0.5, -5000.0, NearLimit);
-                    BitmapSource blade = s.Def == _passingSword && close != null ? close.Blade : null;
-                    BitmapSource b = blade ?? assets.Sword(s.Def.Theme.Key, 1.05 * s.Def.Len * _sc * CameraDistance / (CameraDistance - mid) * _pixelScale);
+                    BitmapSource b = assets.Sword(s.Def.Theme.Key, 1.05 * s.Def.Len * _sc * CameraDistance / (CameraDistance - mid) * _pixelScale);
                     if (b != sheet)
                     {
                         if (sheet != null) mesh.EndBatch();
                         sheet = b;
                         mesh.BeginBatch(sheet, alpha);
                     }
-                    if (sheet != null) AddSword(mesh, s, age, blade);
+                    if (sheet != null) AddSword(mesh, s, age);
                 }
                 if (sheet != null) mesh.EndBatch();
                 // Streaming swords are wrapped in light until they reach their place. The wheel at rest needs none of this work.
                 if (heaven && (age < _lock + 0.40 || age > _launch))
                 {
-                    mesh.BeginBatch(assets.Tinted("streak", Pale(Theme.RunePrimary), Pale(Theme.RunePrimary)), alpha * 0.55);
+                    double wrap = Formation == ArrayFormation.MyriadSwords && age < _lock + 0.40 ? 0.37 : 0.55;
+                    mesh.BeginBatch(assets.Tinted("streak", Pale(Theme.RunePrimary), Pale(Theme.RunePrimary)), alpha * wrap);
                     for (int i = from; i < to; i++) AddTrail(mesh, _drawn[i], age);
                     mesh.EndBatch();
                 }
@@ -1709,7 +1765,7 @@ namespace FlyingSwordTrail
             }
             if (!discsDone) DrawDiscs(mesh, assets, age, fade, windUp);
             if (!heartDone) DrawWheelHeart(mesh, assets, age, fade, energy, windUp);
-            if (heaven) DrawDarts(mesh, assets, age);
+            if (heaven && !(Formation == ArrayFormation.MyriadSwords && age >= _launch)) DrawDarts(mesh, assets, age);
             mesh.ClipAtLens = false;
         }
 
@@ -1785,12 +1841,20 @@ namespace FlyingSwordTrail
             MeshPlane(mesh, assets.GroundDisc(Formation, false, Theme), InnerDiscRadius * open / fill, InnerDiscAngle(age, windUp), -40.0, fade * 0.65);
         }
 
+        // Return to the original lighting before the wheel starts to break apart.
+        private double WheelReflection(double age)
+        {
+            return Formation == ArrayFormation.MyriadSwords
+                ? Smooth((age - _lock) / 0.65) * (1.0 - Smooth((age - 4.95) / 0.65)) : 0.0;
+        }
+
         /// <summary>Gold light lines between the blades of the wheel, starting at the guard ring.</summary>
         private void DrawNeedles(StripMesh mesh, ArrayAssets assets, double age, double alpha)
         {
             double grow = EaseOut((age - _lock + 0.15) / 0.5);
             if (grow <= 0.0) return;
             Color gold = GoldFor(Formation, Theme);
+            double reflection = WheelReflection(age);
             mesh.BeginBatch(assets.Tinted("needle", gold, gold), alpha * (1.0 - Smooth((age - _launch) / 0.3)));
             for (int i = 0; i < _drawn.Count; i++)
             {
@@ -1802,6 +1866,10 @@ namespace FlyingSwordTrail
                 double ux = a.Hx - ox, uy = a.Hy - oy, uz = a.Hz - oz, nx = 0.0, ny = 0.0, nz = 1.0;
                 Rotate(ref nx, ref ny, ref nz);
                 double sx = ny * uz - nz * uy, sy = nz * ux - nx * uz, sz = nx * uy - ny * ux;
+                // The gold catches the light in the opposite direction to the jade.
+                double light = 1.0;
+                if (reflection > 0.0)
+                    light -= reflection * (0.24 + 0.24 * Math.Cos(3.0 * _drawn[i].Def.Angle - 3.6 * (age - _lock)));
                 double half = Math.PI / WheelCount;
                 for (int k = 0; k < 6; k++)
                 {
@@ -1810,7 +1878,7 @@ namespace FlyingSwordTrail
                     double x, y;
                     double p = Project(a.Hx + a.Ax * d + sx * side, a.Hy + a.Ay * d + sy * side, Math.Min(NearLimit, a.Hz + a.Az * d + sz * side), out x, out y);
                     double dx = a.Ax, dy = a.Ay, l = Math.Max(1e-3, Math.Sqrt(dx * dx + dy * dy)), w = 7.5 * p * _sc;
-                    mesh.AddRow(k == 0, x, y, -dy / l * w, dx / l * w, new Point(f, 0.02), new Point(f, 0.98));
+                    mesh.AddRow(k == 0, x, y, -dy / l * w, dx / l * w, new Point(f, 0.02), new Point(f, 0.98), light);
                 }
             }
             mesh.EndBatch();
@@ -1846,36 +1914,91 @@ namespace FlyingSwordTrail
             MeshPlane(mesh, assets.Tinted("core", cGold, White), 400.0, 0.0, -120.0, lit * Clamp(0.36 * energy * energy, 0.0, 0.40));
         }
 
+        // As the hub gives way, each arc of the ward follows a different group of swords.
+        private void WheelBand(StripMesh mesh, BitmapSource image, double radius, double z, double shown, double open)
+        {
+            if (open <= 0)
+            {
+                MeshPlane(mesh, image, radius, 0, z, shown);
+                return;
+            }
+            if (shown < .01) return;
+            mesh.BeginBatch(image, shown);
+            const int count = 10;
+            double step = 2 * Math.PI / count;
+            for (int i = 0; i < count; i++)
+            {
+                double a = step * (i + .5) + .18 - Math.PI * .5, x = Math.Cos(a), y = Math.Sin(a);
+                double surge = open * (1 + .4 * Math.Sin(23 * a + z));
+                double kick = (x + .18 * y < 0 ? -1 : 1) * 193 * surge * .95;
+                double roll = 1.49 * open * Math.Sin(i * 4 + .1 * z);
+                double dx = kick + x * 143 * surge, dy = .18 * kick + y * 143 * surge;
+                double depth = z + 199 * open * Math.Cos(7 * a + .5 * z);
+                double cx = dx + radius * .84 * (x - Math.Cos(a + roll));
+                double cy = dy + radius * .84 * (y - Math.Sin(a + roll));
+                for (int j = 0; j <= 8; j++)
+                {
+                    double angle = a + step * (j / 8.0 - .5);
+                    angle += step * .30 * Math.Sin(4 * angle + z);
+                    double u = Math.Cos(angle), v = Math.Sin(angle);
+                    double c = Math.Cos(angle + roll), s = Math.Sin(angle + roll);
+                    double x0, y0, x1, y1;
+                    Project(cx + c * radius * .69, cy + s * radius * .69, depth, out x0, out y0);
+                    Project(cx + c * radius * .97, cy + s * radius * .97, depth, out x1, out y1);
+                    mesh.AddRow(j == 0, (x0 + x1) * .5, (y0 + y1) * .5, (x1 - x0) * .5, (y1 - y0) * .5,
+                        new Point(.5 + .345 * u, .5 + .345 * v), new Point(.5 + .485 * u, .5 + .485 * v));
+                }
+            }
+            mesh.EndBatch();
+        }
+
+        // In the long opening the jade ripples pass behind the blades. Gold crosses in front.
+        private void DrawGathering(StripMesh mesh, ArrayAssets assets, double age, double fade, bool behind)
+        {
+            bool split = Formation == ArrayFormation.MyriadSwords;
+            for (int i = 0; i < 6; i++)
+            {
+                bool jade = i % 2 == 0;
+                if (behind != (split && jade)) continue;
+                double t = age - 0.55 - 0.32 * i;
+                if (t <= 0.0 || t >= 1.0) continue;
+                Color color = jade ? Theme.RunePrimary : GoldFor(Formation, Theme);
+                double opacity = split ? (jade ? 0.64 : 0.61) : 0.9;
+                MeshPlane(mesh, assets.Tinted("dageng_arcs", color, White), 120.0 + 700.0 * EaseOut(t),
+                    (jade ? 1.6 : -1.3) * age + i, WheelZ + (behind ? -80.0 : 20.0), fade * opacity * Math.Sin(Math.PI * t));
+            }
+            if (behind != split) return;
+            double gather = Smooth((age - 0.7) / 0.6) * (1.0 - Smooth((age - _lock + 0.35) / 0.5));
+            MeshPlane(mesh, assets.Tinted("core", Theme.RunePrimary, White), 520.0, 0.0,
+                WheelZ - (behind ? 80.0 : 0.0), fade * (behind ? 0.54 : 0.62) * gather);
+        }
+
         /// <summary>Jade rim, vajra wheel, gold guard ring and rune band of the 72-sword wheel.</summary>
         private void DrawWheelHeart(StripMesh mesh, ArrayAssets assets, double age, double fade, double energy, double windUp)
         {
             double radius = WheelRadius * (1.0 - WindUpPull * windUp * windUp), z = WheelZ;
             double elev = WheelElevation * Math.PI / 180.0, guard = GuardAt * WheelSwordLen;
-            // Rings of light run outwards while the swords gather. They cover the crossing paths.
-            BitmapSource goldArcs = assets.Tinted("dageng_arcs", GoldFor(Formation, Theme), White), arcs = assets.Tinted("dageng_arcs", Theme.RunePrimary, White);
-            for (int i = 0; i < 6; i++)
-            {
-                double t = (age - 0.55 - 0.32 * i) / 1.0;
-                if (t > 0.0 && t < 1.0) MeshPlane(mesh, i % 2 == 0 ? arcs : goldArcs, 120.0 + 700.0 * EaseOut(t), (i % 2 == 0 ? 1.6 : -1.3) * age + i, z + 20.0, fade * 0.9 * Math.Sin(Math.PI * t));
-            }
-            double gather = Smooth((age - 0.7) / 0.6) * (1.0 - Smooth((age - _lock + 0.35) / 0.5));
-            MeshPlane(mesh, assets.Tinted("core", Theme.RunePrimary, White), 520.0, 0.0, z, fade * 0.62 * gather);
-
-            double shown = fade * Smooth((age - _lock + 0.55) / 0.55) * (1.0 - Smooth((age - _launch - 0.15) / 0.45));
+            DrawGathering(mesh, assets, age, fade, false);
+            BitmapSource arcs = assets.Tinted("dageng_arcs", Theme.RunePrimary, White);
+            double release = Formation == ArrayFormation.MyriadSwords ? 0.59 : 0.15;
+            double shown = fade * Smooth((age - _lock + 0.55) / 0.55) * (1.0 - Smooth((age - _launch - release) / 0.45));
             if (shown <= 0.01) return;
             double grow = 0.55 + 0.45 * EaseOut((age - _lock + 0.55) / 0.6), fill = ArrayAssets.DiscFill;
             Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
             double turn = age * 0.13 + 0.7 * windUp * windUp * windUp;
 
+            double open = Formation == ArrayFormation.MyriadSwords ? Smooth((age - HeavenScene.Thrust) / .153) : 0;
+            double band = shown * (1 - Smooth((open - .42) / .58));
+            shown *= 1 - Smooth(open / .33);
             // Inside the opening, slightly deeper than the grips.
             MeshPlane(mesh, assets.Tinted("mist", cGold, cGold), radius * 1.15 * grow, age * 0.9, z - 50.0, shown * 0.55);
             MeshPlane(mesh, arcs, radius * 0.90 * grow / fill, age * 1.3, z - 35.0, shown * 0.55);
             MeshPlane(mesh, assets.Seal(Formation, Theme), radius * 0.80 * grow / fill, -age * 0.35 - 1.6 * windUp * windUp * windUp, z - 30.0, shown * Clamp(energy, 0.0, 1.0));
 
             // Solid rings do not turn, so their highlights stay on the side of the light.
-            MeshPlane(mesh, assets.Solid("dageng_rim", Deep(cPrim)), radius * 1.10 * grow / fill, 0.0, z + 8.0, shown);
+            WheelBand(mesh, assets.Solid("dageng_rim", Deep(cPrim)), radius * 1.10 * grow / fill, z + 8.0, band, open);
             double ringR = (radius + guard * Math.Cos(elev)) / 0.965, ringZ = z + guard * Math.Sin(elev) + 6.0;
-            MeshPlane(mesh, assets.Solid("dageng_ring", cGold), ringR * grow / fill, 0.0, ringZ, shown);
+            WheelBand(mesh, assets.Solid("dageng_ring", cGold), ringR * grow / fill, ringZ, band, open);
 
             // Light sweeping over grips and blades, and the rune band across the blades.
             MeshPlane(mesh, arcs, ringR * 1.06 * grow / fill, -age * 0.7, ringZ + 4.0, shown * 0.28);
@@ -1889,7 +2012,7 @@ namespace FlyingSwordTrail
             return c != 0 ? c : a.Depth.CompareTo(b.Depth);
         }
 
-        private void AddSword(StripMesh mesh, Drawn s, double age, BitmapSource close)
+        private void AddSword(StripMesh mesh, Drawn s, double age)
         {
             const int rows = 14;
             double len = s.Len;
@@ -1922,16 +2045,24 @@ namespace FlyingSwordTrail
             double glint = (age * 0.55 + s.Def.Angle * 0.95) % 1.6;
             // On the wheel the glints line up, so a wave of light runs from the centre to the tips.
             if (s.Def.Wheel) glint = Math.Max(0.0, age - _lock) * 0.95 % 1.35;
+            if (s.Def.Wheel && Formation == ArrayFormation.MyriadSwords && age < 5.60)
+            {
+                // Each arriving blade picks up a reflection from tip to guard as it seats.
+                double seat = (age - s.Def.Birth - 0.48) / 0.67;
+                if (seat < 1.0) glint = 1.35 * (1.0 - Smooth(seat));
+                double reflection = WheelReflection(age);
+                if (reflection > 0.0)
+                {
+                    // Bend the outward wave between two travelling highlights. Keep both ends in phase.
+                    double phase = 2.0 * s.Def.Angle + 2.75 * (age - _lock);
+                    double key = 0.5 + 0.5 * Math.Cos(phase);
+                    shade += depth * reflection * (0.39 * key * key * key - 0.12);
+                    glint += reflection * 0.64 * glint * (1.35 - glint) * Math.Sin(phase);
+                }
+            }
             // The small inset keeps filtering away from the neighbouring view.
             int frames = ArrayAssets.RollFrames;
             double half = ArrayAssets.SwordHalfWidth;
-            if (close != null)
-            {
-                // The close-up atlas covers a quarter turn. Lightning is drawn separately.
-                frames = ArrayAssets.GiantFrames;
-                view = (int)Math.Round(4 * Math.Abs(Math.Sin(roll)));
-                half = .5 * close.PixelWidth / (frames * close.PixelHeight);
-            }
             double u0 = (view + 0.004) / frames, u1 = (view + 0.996) / frames;
             if (mirror) { double swap = u0; u0 = u1; u1 = swap; }
 
@@ -2051,16 +2182,14 @@ namespace FlyingSwordTrail
             DrawSprite(dc, bmp, new Matrix(c, s, -s, c, x, y), opacity);
         }
 
-        private void DrawBackdrop(DrawingContext dc, ArrayAssets assets, double age, double open, double fade, double energy, double windUp)
+        private void DrawBackdrop(DrawingContext dc, ArrayAssets assets, double age, double open, double fade, double energy, double windUp, bool beside)
         {
             bool heaven = IsDaGeng(Formation);
             Color cPrim = Theme.RunePrimary, cGold = GoldFor(Formation, Theme);
 
             // Dim the desktop so that light reads as light, also over white windows.
             double veil = Clamp(age / 0.35, 0.0, 1.0) * Clamp(1.0 - (age - _launch - (heaven ? 0.65 : 0.55)) / 0.55, 0.0, 1.0);
-            // Uncover the lake as the close blade crosses the lens. The wheel keeps its own exit timing.
-            if (Formation == ArrayFormation.MyriadSwords)
-                veil *= 1 - Smooth((age - _launch - .48) / .37);
+            if (beside) veil *= 1 - Smooth((age - _launch - .14) / .4);
             BitmapSource clouds = Clouds(assets, Theme);
             bool warm = Theme.RunePrimary.R > Theme.RunePrimary.B;
             Color deep = warm ? Color.FromRgb(8, 10, 17) : Color.FromRgb(20, 17, 19);
@@ -2180,35 +2309,16 @@ namespace FlyingSwordTrail
                 if (!IsDaGeng(Formation)) DrawTipGlints(dc, assets, age, sparkFade);
             }
             DrawPetals(dc, assets, age, Clamp(age / 0.5, 0.0, 1.0) * Clamp((Math.Min(CrownDuration, Duration) - age) / 0.8, 0.0, 1.0));
-            if (_passingSword != null && age > _launch + .39 && age < _launch + .89)
-                PassingLightning(dc, assets.Bolts(cGold), age);
 
             // Impact flashes
             double flash = IsDaGeng(Formation) ? 0.30 * Pulse(age, 0.12, 0.35) + 0.38 * Pulse(age, _lock - 0.05, 0.50) + 0.30 * Pulse(age, _launch, 0.50)
                 : 0.40 * Pulse(age, 0.12, 0.35) + 0.25 * Pulse(age, _lock, 0.30) + 0.55 * Pulse(age, _launch, 0.42);
+            if (Formation == ArrayFormation.MyriadSwords && age >= _lock - 0.05 && age < _lock + 0.45)
+                flash *= 0.42;
             if (flash > 0.02)
             {
                 DrawFlare(dc, core, _cx, _cy, 1250.0, 0.0, Clamp(flash, 0.0, 1.0));
                 DrawFlare(dc, goldCore, _cx, _cy, 800.0, 0.0, Clamp(flash * 0.8, 0.0, 1.0));
-            }
-        }
-
-        private void PassingLightning(DrawingContext dc, BitmapSource[] bolts, double age)
-        {
-            if (bolts == null) return;
-            foreach (Drawn s in _drawn)
-            {
-                if (s.Def != _passingSword) continue;
-                double dx = s.TipX - s.HiltX, dy = s.TipY - s.HiltY;
-                double width = Math.Sqrt(dx * dx + dy * dy) * .073;
-                for (int i = 0; i < 3; i++)
-                {
-                    double phase = age * 14 + i / 3.0, u = phase - Math.Floor(phase);
-                    int seed = HashInt((int)phase * 31 + i);
-                    double from = .24 + .18 * u + .12 * (seed % 3), to = Math.Min(1, from + .49);
-                    DrawBeam(dc, bolts[seed % bolts.Length], s.HiltX + from * dx, s.HiltY + from * dy,
-                        s.HiltX + to * dx, s.HiltY + to * dy, (seed & 1) == 0 ? width : -width, .92 * Math.Sin(u * Math.PI));
-                }
             }
         }
 
@@ -3155,7 +3265,7 @@ namespace FlyingSwordTrail
 #if !MAC
                 // Sample at presentation as well as on hook events. Queued moves can lag behind the returning tip.
                 if (ArrayEffect.IsActive && ArrayEffect.Formation == ArrayFormation.MyriadSwords
-                    && now - ArrayEffect.StartTime >= 37)
+                    && now - ArrayEffect.StartTime >= SwordArrayEffect.MyriadDuration - 4)
                 {
                     NativeMethods.POINT p;
                     if (NativeMethods.GetCursorPos(out p))
@@ -3873,6 +3983,8 @@ namespace FlyingSwordTrail
 
             if (!_engine.HasActiveContent && (now - _lastActivityTime > 0.30))
             {
+                // WPF may retain the last faint trail when the rendering callback stops.
+                for (int i = 0; i < _overlays.Count; i++) _overlays[i].Hide();
                 SleepRenderLoop();
             }
         }
@@ -3968,7 +4080,7 @@ namespace FlyingSwordTrail
             _miArrBagua = new Forms.ToolStripMenuItem("八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)");
             _miArrFive = new Forms.ToolStripMenuItem("五行圣剑大阵 (50剑 · 五芒阵盘五剑齐聚)");
             _miArrCrown = new Forms.ToolStripMenuItem("大庚剑阵 · 凡人72剑 (青竹蜂云剑+辟邪金雷+落花)");
-            _miArrMyriad = new Forms.ToolStripMenuItem("万剑归宗 · 长版 41 秒（大庚剑阵 · 一剑开天）");
+            _miArrMyriad = new Forms.ToolStripMenuItem("万剑归宗 · 长版 " + SwordArrayEffect.MyriadDuration + " 秒（大庚剑阵 · 一剑开天）");
             _miArrBagua.Click += delegate { _engine.SelectedFormation = ArrayFormation.BaguaTiangang; SaveSettings(); UpdateMenuChecks(); };
             _miArrFive.Click += delegate { _engine.SelectedFormation = ArrayFormation.FiveElements; SaveSettings(); UpdateMenuChecks(); };
             _miArrCrown.Click += delegate { _engine.SelectedFormation = ArrayFormation.HeavenCrown; SaveSettings(); UpdateMenuChecks(); };

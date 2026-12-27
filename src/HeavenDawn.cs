@@ -5,44 +5,21 @@ namespace FlyingSwordTrail
 {
     internal sealed partial class HeavenScene
     {
-        void DrawSky(double t, double e)
+        // The light in the sword cut becomes the sun. Only the later fissure uncovers the desktop.
+        private void Dawn(double age)
         {
-            t = Math.Max(0, t);
+            double t = age - Home + 19.18;
             double reveal = Step(22.23, 23.87, t);
             if (reveal >= 1) return;
-
-            double climb = Step(6.46, 8.57, t);
-            double move = Step(17.12, 18.95, t);
-            double pan = (1177.2 + _halfHeight - 540) * (1 - Step(0, .94, move));
-            double magic = Range(8.46, 9.46, 17.31, 18.64, t);
-            double shade = 1 - .14 * Pulse(4.31, .39, t) - .23 * Pulse(18.4, .43, t);
-
-            // The same sky remains behind the lake throughout the tilt, including portrait headroom.
-            if (reveal == 0 && (_halfHeight > 540 || (climb > 0 && move < 1)))
-                SkyStorm(t, e, climb, magic, shade);
             if (reveal > 0) SkyRift(t, reveal);
-            else if (climb < .942 || move > .04)
+            else
             {
-                bool returning = move > 0;
-                double y = returning ? pan : (975 + _halfHeight - 540) * climb;
-                double width = returning ? .88 + .12 * move : 1;
-                double opacity = returning ? Step(.04, .44, move) : Step(.942, .63, climb);
-                double blend = returning ? 259 * Step(.951, .79, move) : 155 * Step(0, .155, climb);
-                double light = returning ? Mix(shade, 1, move) * (1 - magic * .52) : shade;
-                SkyLakePlate(y, width, light, opacity, blend);
-                if (!returning && climb > 0)
-                {
-                    double fog = Step(0, .156, climb) * Step(1, .73, climb);
-                    for (int j = 0; j < 7; j++)
-                    {
-                        double z = y + 233 - j * 63;
-                        Quad(2, Bank, new V(Left, z), new V(RightEdge, z),
-                            new V(RightEdge, z - 63), new V(Left, z - 63), fog * .52 * Step(7, 2, j + .5), .82,
-                            .068 + .025 * (t - 7), .12 * j, .93 + .025 * (t - 7), .12 * (j + 1));
-                    }
-                    Glow(3, new V(960, y + 65), 3360, 0x719acd, fog * .38, 412);
-                }
+                if (_halfHeight > 540)
+                    SkyStrip(_art.DawnSky, Left, RightEdge, Top, 126, .88, .5, 0, RiftSkyV(126), 1, .64);
+                SkyLakePlate(0, 1, 1, 1, 0);
             }
+            double wash = age - Pierce - Rip;
+            if (wash > .09 && wash < 1.52) Backwash(wash);
             if (t > 19.474) SkyDawn(t - 19.474, reveal);
         }
 
@@ -64,8 +41,8 @@ namespace FlyingSwordTrail
             double scale, double offset, double v0, double v1, double alpha, double light)
         {
             if (alpha <= .001 || z <= Top || y >= Bottom || b <= a) return;
-            if (_halfHeight <= 540 && image == Lake && y < 0 && z <= 0)
-                Quad(2, Bank, new V(a, y), new V(b, y), new V(b, z), new V(a, z),
+            if (_halfHeight <= 540 && image == _art.Lake && y < 0 && z <= 0)
+                Quad(2, _art.HighBank, new V(a, y), new V(b, y), new V(b, z), new V(a, z),
                     alpha, .74, Clamp((a - Left) / (RightEdge - Left)), Clamp(-y / (350 - Top)),
                     Clamp((b - Left) / (RightEdge - Left)), Clamp(-z / (350 - Top)));
             if (_halfWidth > 960) scale *= 960 / _halfWidth;
@@ -93,156 +70,25 @@ namespace FlyingSwordTrail
         {
             if (_halfHeight > 540) blend = Math.Max(126, blend);
             else if (blend < 1 && Top < y)
-                SkyStrip(Lake, Left, RightEdge, Top, y, width, .5, SkyV(Top - y), 0, opacity, light);
+                SkyStrip(_art.Lake, Left, RightEdge, Top, y, width, .5, SkyV(Top - y), 0, opacity, light);
             if (blend >= 1)
             {
                 for (int i = 0; i < 48; i++)
                 {
                     double v = blend * i / 48;
-                    SkyStrip(Lake, Left, RightEdge, y + v, y + v + blend / 48, width, .5,
+                    SkyStrip(_art.Lake, Left, RightEdge, y + v, y + v + blend / 48, width, .5,
                         v / 1080, (v + blend / 48) / 1080, opacity * Step(0, 48, i + .5), light);
                 }
             }
             if (_halfHeight > 540)
             {
-                SkyStrip(Lake, Left, RightEdge, y + blend, y + 842, width, .5, blend / 1080, SkyV(842), opacity, light);
-                SkyStrip(Lake, Left, RightEdge, y + 842, y + _halfHeight + 540, width, .5, SkyV(842), 1, opacity, light);
+                SkyStrip(_art.Lake, Left, RightEdge, y + blend, y + 842, width, .5, blend / 1080, SkyV(842), opacity, light);
+                SkyStrip(_art.Lake, Left, RightEdge, y + 842, Math.Max(y + _halfHeight + 540, Bottom + 2), width, .5, SkyV(842), 1, opacity, light);
                 return;
             }
-            SkyStrip(Lake, Left, RightEdge, y + blend, y + 1080, width, .5, blend / 1080, 1, opacity, light);
+            SkyStrip(_art.Lake, Left, RightEdge, y + blend, y + 1080, width, .5, blend / 1080, 1, opacity, light);
             if (Bottom > y + 1080)
-                SkyStrip(Lake, Left, RightEdge, y + 1080, Bottom, width, .5, 1, SkyV(Bottom - y), opacity, light);
-        }
-
-        void SkyStorm(double t, double e, double climb, double magic, double shade)
-        {
-            double eyeX = Depth(1, 0, 0), eyeY = _eyeY;
-            double overhead = Step(0, .69, eyeY), flash = Clamp(Flash * .7) * magic;
-            double storm = Range(7.28, 8.65, 17.44, 18.61, t);
-            double dim = 1 - .27 * Step(11.77, 12.25, e) - .37 * Range(5.1, 5.68, 6.55, 7.21, e);
-            V axis = Plane(0, 0), across = (Plane(1, 0) - axis).Unit;
-            double close = Step(11.5, 6.5, _span);
-            double scale = Mix(.835 + .14 * Step(17.31, 18.51, t), .853 - .123 * close, magic);
-            double offset = .5 + magic * (eyeX * .046 + (960 - axis.X) / 2180);
-            double v0 = Mix(.016 + .658 * (1 - climb), .042 + eyeY * .084, magic);
-            double v1 = Mix(.998, 1.014 + eyeY * .044, magic);
-            double light = Mix(.93 * shade, .67 * dim, magic);
-            double roof = Mix(light, .81 * dim, magic) + flash * .49;
-            if (_halfHeight > 540)
-            {
-                double tilt = climb * Step(18.95, 17.12, t);
-                scale = Mix(.88, scale, tilt);
-                v0 = Mix(.49, v0 + Step(540, 990, _halfHeight) * .063, tilt);
-                roof = Mix(.64 * shade, roof, tilt);
-                light = Mix(.64 * shade, light, tilt);
-            }
-            if (Top < 0)
-                SkyStrip(Ceiling, Left, RightEdge, Top, 0, scale, offset, 0, v0, 1, Clamp(roof));
-            double width = Math.Max(960, _halfWidth);
-            double pressure = Pulse(9.77, .57, t);
-            double wind = .24 * e + 1.7 * eyeX;
-            // Bend the distant vault down around the opening. Keep the lip mask registered at the centre.
-            int cols = storm > 0 ? 32 : 1;
-            for (int k = 0; k < cols; k++)
-            {
-                double x = (Mix(Left, RightEdge, (double)k / cols) - 960) / width;
-                double u = (Mix(Left, RightEdge, (k + 1.0) / cols) - 960) / width;
-                double bend = SkyVault(x, wind, pressure, across.Y) * storm * (1 - .75 * overhead);
-                double next = SkyVault(u, wind, pressure, across.Y) * storm * (1 - .75 * overhead);
-                V p = new V(960 + width * x, 0), q = new V(960 + width * u, 0);
-                for (int i = 0; i < 17; i++)
-                {
-                    double a = i * .02, b = i == 16 ? 1 : a + .02;
-                    double end = i == 16 && _halfHeight > 540 ? Math.Max(1080, Bottom) : 1080 * b;
-                    double f = i == 16 ? 0 : Step(0, .28, b);
-                    V r = new V(p.X, end + f * bend), s = new V(q.X, end + f * next);
-                    Quad(1, Ceiling, p, q, s, r, 1, Clamp(Mix(roof, light, Step(0, 16, i))),
-                        offset + .5 * x * scale, Clamp(Mix(v0, v1, a)), offset + .5 * u * scale, Clamp(Mix(v0, v1, b)));
-                    p = r;
-                    q = s;
-                }
-            }
-            if (Bottom > 1080 && _halfHeight <= 540)
-                SkyStrip(Ceiling, Left, RightEdge, 1080, Bottom, scale, offset, Clamp(v1), .43, 1, light);
-
-            if (t > 6.92 && t < 12.95) SkyLip(t, scale * 960 / width, offset, v0, v1, roof, light);
-            if (storm <= 0) return;
-
-            // The far ridge rises into view as the lens tilts down. Nearer shoulders pass in front of its lit edge.
-            double lift = 425 * (1 - storm) + 125 * Step(590, 1300, _halfHeight);
-            double crest = 612 - 324 * overhead + lift - 128 * eyeY + 78 * close;
-            double wake = Step(157, 715, Project(0, 0, 0).Y) * Step(12.64, 10.57, t);
-            // Sample the stroke gradient once across the entire ridge so the backlight has no individual spots.
-            double haze = storm * (.123 * dim + .364 * flash + .04 * pressure);
-            const int band = 7;
-            double hu = (band - .5) / Shades, hv = (2 * Hue(0x409ab7) + 1.5) / (2 * Hues.Length);
-            double dv = .2325 / Hues.Length;
-            for (int j = 0; j < 3; j++)
-            {
-                double flow = j == 0 ? .50 + .005 * e + .11 * eyeX :
-                    j == 1 ? .52 - .007 * e - .16 * eyeX : .45 + .013 * e + .225 * eyeX;
-                double span = (j == 0 ? .75 : j == 1 ? -.60 : .48) * (1 - .26 * close);
-                flow = Math.Max(.5 * Math.Abs(span), Math.Min(1 - .5 * Math.Abs(span), flow));
-                double depth = j == 0 ? 507 : j == 1 ? 709 : 947;
-                double opacity = storm * (j == 0 ? .62 : j == 1 ? .84 : .99);
-                int layer = j == 0 ? 1 : 2;
-                double sun = j == 0 ? .83 : j == 1 ? .65 : .36;
-                V last = new V(), drop = new V(0, depth * .39);
-                double lean = .18 * Math.Sin(wind + 2 * j) - .15 * eyeX;
-                double lit = dim * sun + flash * (.62 - j * .26);
-                for (int i = 0; i <= 40; i++)
-                {
-                    double u = i / 40.0, x = 2 * u - 1;
-                    double a = flow + span * (u - .5);
-                    double d = x - lean, rise = d * d / (1 + .47 * d * d);
-                    double y = crest + 173 * j - (224 + 108 * j) * rise;
-                    y += (32 + 7 * j) * Math.Sin(14 * a + 4 * j + .19 * e) + 20 * Math.Cos(29 * a - .15 * e);
-                    y += (84 * pressure - 89 * wake) * rise - 30 * j * overhead + x * 886 * across.Y;
-                    y += 48 * Math.Sin(6 * x + wind - 3.8 * j) * (j - 1);
-                    y += (42 * wake - 32 * pressure) * Pulse(0, .43, x);
-                    V p = new V(960 + x * width, y);
-                    if (i > 0)
-                    {
-                        double b = a - span / 40;
-                        if (j == 0)
-                        {
-                            V top = new V(0, -137), foot = new V(0, 321);
-                            double glow = .65 + .27 * Math.Cos(10 * a + wind) + .08 * Math.Sin(19 * a - wind);
-                            Quad(2, _art.Light, last + top, p + top, p + foot, last + foot,
-                                haze * 100 / (band * band), glow, hu - .005, hv - dv, hu + .005, hv + dv);
-                        }
-                        Quad(layer, Bank, last, p, p + drop, last + drop, opacity, lit, b, 0, a, .39);
-                        Quad(layer, Bank, last + drop, p + drop, new V(p.X, Math.Max(Bottom + 1, p.Y + depth)),
-                            new V(last.X, Math.Max(Bottom + 1, last.Y + depth)),
-                            opacity, lit, b, .39, a, 1);
-                    }
-                    last = p;
-                }
-            }
-            if (magic <= 0) return;
-            double charge = Range(.6, 3, 12.1, 13.9, e);
-            Glow(3, axis, 237, 0x4dffce, magic * charge * .19, 1030, Math.Atan2(across.Y, across.X));
-            Glow(3, Project(0, 0, 0), 550, 0xffb24e, magic * overhead * .25, 429);
-            Glow(3, Plane(-.25, 4.31), 445, 0x6affea, magic * .19, 704);
-            for (int i = 0; i < 17; i++)
-            {
-                double x = (i - 8) * 15 + 7 * Math.Sin(e * .48 + i);
-                Glow(3, Plane((x - 18) / 98, 2.57), 8 + Rnd(i + 21) * 31, 0x76fff3,
-                    magic * (.035 + .098 * Rnd(i)) * (1 + flash), 595, across.Y - x / 417);
-            }
-            if (flash < .002) return;
-            for (int i = 0; i < 9; i++)
-            {
-                double x = 90 + i * 219 + Math.Sin(i + e * 6) * 83;
-                double f = flash * (.35 + .65 * Pulse(0, .83, Math.Sin(i + e * 12)));
-                Glow(3, new V(x, 87 + Math.Abs(x - 960) * .26), 388, 0x9eaaff, f * .48, 209);
-            }
-        }
-
-        static double SkyVault(double x, double wind, double pressure, double roll)
-        {
-            double side = Step(.24, 1.15, Math.Abs(x));
-            return side * (255 + 106 * Math.Sin(3 * x + wind) + 26 * Math.Sin(9 * x - wind) + 61 * pressure + 715 * x * roll);
+                SkyStrip(_art.Lake, Left, RightEdge, y + 1080, Bottom, width, .5, 1, SkyV(Bottom - y), opacity, light);
         }
 
         static double SkyNoise(double x, double y)
@@ -266,94 +112,6 @@ namespace FlyingSwordTrail
             return f;
         }
 
-        readonly V[] skyLipPoints = new V[65];
-
-        void SkyLip(double t, double scale, double offset, double v0, double v1, double roof, double light)
-        {
-            double cut = Range(6.92, 8.06, 12.08, 12.95, t);
-            double mask = cut * Range(8.55, 9, 11.98, 12.94, t);
-            double wake = Pulse(8.28, .62, t);
-            double tip = Project(0, 0, 0).Y, guard = Project(0, 7.23, 0).Y;
-            double load = Step(8.72, 9.73, t) * Step(322, 169, tip);
-            double pierce = Step(163, 334, tip), roll = Step(151, 630, tip);
-            double shoulder = Pulse(140, 87, guard);
-            double drift = .018 * Math.Sin(.31 * t);
-            for (int i = -32; i <= 32; i++)
-            {
-                double x = i * 18, u = x / 319 - .19 * t;
-                double m = SkyWind(u, -.085 * t), n = SkyWind(1.72 * u + .3 * t, -.406 * t);
-                double f = Math.Abs(x), w = Pulse(0, 182, x);
-
-                // Follow the projected tip. The centre sags first, then rolls up behind the moving crest.
-                double front = 55 + roll * (317 + 54 * Math.Sign(x));
-                double crest = pierce * Pulse(front, 122, f) * (1 - roll);
-                double push = (.77 * pierce - .32 * roll + .28 * shoulder) * Pulse(0, 229, x);
-                double y = 154 + (m - .46) * 85 + 16 * Math.Sin(.013 * x + t * 1.57) + 57 * (n - .54);
-                y += (89 * load - 35 * pierce) * w + (20 + 44 * n) * crest + shoulder * (22 * Pulse(98, 63, f) - 9 * w);
-                V p = new V(960 + x * (1 + push), y);
-                skyLipPoints[i + 32] = p;
-
-                double glint = cut * (.31 * load * w + .26 * crest + .15 * shoulder * Pulse(86, 82, f));
-                double rim = y + 10 + (n - .5) * 49;
-                Glow(98, new V(p.X, rim), 114, 0x409ab7, cut * .058 * Pulse(0, 338, x) * m, 81);
-                Glow(98, new V(p.X, rim), 108, 0x94fff1, glint * (.13 + 1.4 * n * n), 34 + 64 * m);
-            }
-
-            // The displaced mesh stretches most at the blade. Sample the mask more finely there.
-            // Merge equal-opacity spans so each opacity needs only one batch.
-            if (mask > .01)
-            {
-                for (int j = Top < 0 ? -1 : 0; j < 48; j++)
-                {
-                    double y = j < 0 ? Top : j * 7.2, z = (j + 1) * 7.2;
-                    double a = skyLipPoints[14].X;
-                    int band = 0;
-                    for (int k = 14 * 3; k <= 50 * 3; )
-                    {
-                        int i = k / 3;
-                        V p = skyLipPoints[i], q = skyLipPoints[i + 1];
-                        int stride = i >= 25 && i < 39 ? 1 : 3;
-                        double u = (k % 3) / 3.0;
-                        double x = Mix(p.X, q.X, u);
-                        double edge = Mix(p.Y, q.Y, u + stride / 6.0);
-                        double veil = Step(324, 128, Math.Abs((p.X + q.X) * .5 - 960));
-                        double alpha = veil * Step(edge + 55, edge - 37, .5 * (y + z));
-                        int next = i == 50 ? 0 : (int)(alpha * 12 + .5);
-                        k += stride;
-                        if (next == band) continue;
-                        if (band > 0)
-                            Quad(69 + band, Ceiling, new V(a, y), new V(x, y), new V(x, z), new V(a, z),
-                                mask * band / 12, Mix(roof, light, Step(0, 16, j / 3)),
-                                offset + (a - 960) * scale / 1920, j < 0 ? 0 : Mix(v0, v1, y / 1080),
-                                offset + (x - 960) * scale / 1920, Mix(v0, v1, z / 1080));
-                        a = x;
-                        band = next;
-                    }
-                }
-            }
-            // The cloud texture travels with the displaced mesh, keeping detail at both shoulders.
-            for (int j = 0; j < 10; j++)
-            {
-                double y = -115 + j * 12, z = j == 9 ? 91 : y + 12;
-                for (int i = 0; i < 64; i++)
-                {
-                    V p = skyLipPoints[i], q = skyLipPoints[i + 1];
-                    double b = .495 + drift + .87 * (i - 31) * 18 / 1920;
-                    double veil = Step(576, 230, Math.Abs((p.X + q.X) * .5 - 960));
-                    int band = (int)(16 * veil * Step(0, 9, j + .5) + .5);
-                    Quad(81 + band, Bank, p + new V(0, y), q + new V(0, y), q + new V(0, z), p + new V(0, z),
-                        cut * band * .028, .90,
-                        b - .87 * 18 / 1920, (91 - y) / 357, b, (91 - z) / 357);
-                }
-            }
-            Glow(98, new V(960, 125), 941, 0x409ab7, cut * (.07 + .32 * wake), 151);
-            Glow(98, new V(960, 168), 490, Jade, cut * wake * .64, 386);
-            Glow(98, new V(960, 149), 192, 0x94fff1, Pulse(8.61, .32, t) * .64, 317);
-            Glow(98, new V(960, skyLipPoints[32].Y), 212, Jade, load * .36, 183);
-            Glow(47, new V(960, 192), 372, Jade, cut * (.19 * pierce + .18 * shoulder), 220);
-        }
-
-        // The two banks move independently. Preserve the screen-space sampling of the lake behind them.
         void SkyRift(double t, double reveal)
         {
             double reach = Math.Max(960 - Left, RightEdge - 960);
@@ -407,16 +165,16 @@ namespace FlyingSwordTrail
                         {
                             x2 = x3 = side < 0 ? Math.Min(x0, x1) - 6 : Math.Max(x0, x1) + 6;
                             double start = side < 0 ? Left : x2, end = side < 0 ? x2 : RightEdge;
-                            if (lake < 1) SkyStrip(Ceiling, start, end, y, z, .88, .5, v0, v1, 1, .64);
-                            SkyStrip(Lake, start, end, y, z, 1, .5, SkyV(y), SkyV(z), lake, 1);
+                            if (lake < 1) SkyStrip(_art.DawnSky, start, end, y, z, .88, .5, v0, v1, 1, .64);
+                            SkyStrip(_art.Lake, start, end, y, z, 1, .5, SkyV(y), SkyV(z), lake, 1);
                         }
                         if (side < 0 && Math.Max(x0, x1) < Left || side > 0 && Math.Min(x0, x1) > RightEdge) continue;
                         double l = side < 0 ? x2 : x0, r = side < 0 ? x0 : x2;
                         double m = side < 0 ? x3 : x1, n = side < 0 ? x1 : x3;
                         double u = SkyRiftU((l + m) / 2), w = SkyRiftU((r + n) / 2);
-                        if (lake < 1) Quad(1, Ceiling, new V(l, y), new V(r, y), new V(n, z), new V(m, z),
+                        if (lake < 1) Quad(1, _art.DawnSky, new V(l, y), new V(r, y), new V(n, z), new V(m, z),
                             alpha, .64, .06 + .88 * u, v0, .06 + .88 * w, v1);
-                        if (lake > 0) Quad(1, Lake, new V(l, y), new V(r, y), new V(n, z), new V(m, z),
+                        if (lake > 0) Quad(1, _art.Lake, new V(l, y), new V(r, y), new V(n, z), new V(m, z),
                             alpha * lake, 1, u, SkyV(y), w, SkyV(z));
                     }
                 }
@@ -500,7 +258,7 @@ namespace FlyingSwordTrail
                             if (b <= a) continue;
                             double l = 960 + side * a, r = 960 + side * b;
                             double v = .015 + Math.Abs(y) * .56 / 1080 + .029 * after;
-                            Quad(3, Ceiling, new V(l, y), new V(r, y), new V(r, z), new V(l, z),
+                            Quad(3, _art.DawnSky, new V(l, y), new V(r, y), new V(r, z), new V(l, z),
                                 alpha, .735, .5 + side * a * scale, v,
                                 .5 + side * b * scale, v + (y < 0 ? -13 : 13) * .56 / 1080);
                         }
@@ -527,7 +285,7 @@ namespace FlyingSwordTrail
                             V q = new V(960 + side * (dawnEdge[k + 1] - 52 * breath), z);
                             V x = new V(side * 256 * breath * fade, 0), w = new V(side * 256 * breath * next, 0);
                             double span = .85 * (fade + next) * .5;
-                            Quad(4, Bank, p + x * a, q + w * a, q + w * b, p + x * b, alpha, 1,
+                            Quad(4, _art.HighBank, p + x * a, q + w * a, q + w * b, p + x * b, alpha, 1,
                                 Clamp(offset + slope * Math.Abs(y)), span * a, Clamp(offset + slope * Math.Abs(z)), span * b);
                             fade = next;
                         }
@@ -563,6 +321,37 @@ namespace FlyingSwordTrail
                         287, 0xffce66, day * .067, 103);
             }
             SkyGlitter(age, Step(.22, .13, reveal) * (1.09 - .24 * after));
+        }
+
+        // Broken reflections carry the vertical cut into the first light on the lake.
+        private void Backwash(double t)
+        {
+            double light = Range(.09, .36, .62, 1.26, t);
+            for (int i = 0; i < 94; i++)
+            {
+                double z = Rnd(i + .37), scale = .44 + z;
+                double x = (Rnd(i + 17.3) - .5) * (36 + 184 * t) * scale;
+                V p = new V(960 + x + 8 * Math.Sin(9 * t + i), 713 + 369 * z * z + 2 * Math.Sin(7 * t + i));
+                double k = light * (.57 + .42 * Math.Sin(i * 4.6 + 11 * t)) * Pulse(0, 76 * scale, x);
+                Glow(7, p, scale * (18 + 52 * Rnd(i + .81)), Gold, k * .72, 4.7 * scale);
+                Glow(7, p, scale * 28, Pale, k, 2.1 * scale);
+            }
+            for (int j = 0; j < 3; j++)
+            {
+                double s = t - .09 - .108 * j;
+                if (s <= 0 || s >= 1.21) continue;
+                double r = 62 + 902 * s / (1 + .46 * s);
+                double fade = Range(0, .23, .48, 1.21, s);
+                for (int i = 0; i < 116; i++)
+                {
+                    double id = i + 134 * j;
+                    V d = D(Tau * (i + .73 * Rnd(id)) / 116);
+                    double crest = r + 21 * (Rnd(id + .6) - .5) + 7 * Math.Sin(14 * d.X + 6 * t);
+                    V p = new V(960 + crest * d.X, 861 + .195 * crest * d.Y);
+                    double k = fade * (.21 + .74 * Rnd(id + .3)) * (.67 + .3 * Math.Sin(id + t * 9));
+                    Glow(7, p, 18 + 59 * Rnd(id + .7), Math.Abs(d.X) < .41 ? Pale : White, k, 2.3 + 2.1 * Rnd(id + .4));
+                }
+            }
         }
 
         void SkyGlitter(double age, double power)
