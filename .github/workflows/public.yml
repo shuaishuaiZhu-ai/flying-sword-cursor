@@ -1,0 +1,24 @@
+name: Public v1.0.8 downloads
+on:
+  push:
+    branches: [ci/public-108]
+permissions: {}
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          set -euo pipefail
+          for f in FlyingSword.exe FlyingSword-mac-arm64.zip FlyingSword-mac-x64.zip; do curl -fsSL --retry 3 -O https://github.com/shuaishuaiZhu-ai/flying-sword-cursor/releases/latest/download/$f; done
+          sha256sum -c - <<'S'
+          21be676e339d687784b9dd93ae807dd0b1c766b06f820b6a4fe2fce73386bd72  FlyingSword.exe
+          07f4ec09dee727606a2b58842bf789798207e4a468fb263116f1edf8332c7b54  FlyingSword-mac-arm64.zip
+          4bb503348374bebf5a4163683c2db022f71224eede5466daf5678d9abb0d1446  FlyingSword-mac-x64.zip
+          S
+          unzip -tq FlyingSword-mac-arm64.zip; unzip -tq FlyingSword-mac-x64.zip
+          for f in FlyingSword.exe FlyingSword-mac-arm64.zip FlyingSword-mac-x64.zip; do
+            curl -fsSL --retry 3 -o "$f.versioned" "https://github.com/shuaishuaiZhu-ai/flying-sword-cursor/releases/download/v1.0.8/$f"
+            cmp "$f" "$f.versioned"
+            echo "Versioned download matches $f"
+          done
