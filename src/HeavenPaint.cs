@@ -50,6 +50,7 @@ namespace FlyingSwordTrail
             public double U0, V0, U1, V1, Light;
             public BitmapSource Image;
             public int Alpha, Next;
+            public int First, Cols, Rows; // a lit grid when Rows > 0
         }
 
         // Preserve painter's order within each layer, including front and back halves of an inscription.
@@ -58,7 +59,6 @@ namespace FlyingSwordTrail
         private int _count;
         private double Left, Top, RightEdge, Bottom;
         private double _ox, _oy, _sx, _sy;
-        private BitmapSource Lake, Ceiling, Bank, Relief;
         private ArrayAssets.HeavenArt _art;
 
         private void Quad(int layer, BitmapSource image, V a, V b, V c, V d, double alpha = 1, double light = 1,
@@ -69,17 +69,50 @@ namespace FlyingSwordTrail
                 (a.X > RightEdge && b.X > RightEdge && c.X > RightEdge && d.X > RightEdge) ||
                 (a.Y < Top && b.Y < Top && c.Y < Top && d.Y < Top) ||
                 (a.Y > Bottom && b.Y > Bottom && c.Y > Bottom && d.Y > Bottom)) return;
+            Append(layer, new Patch
+            {
+                A = a, B = b, C = c, D = d, Image = image, Alpha = (int)(Clamp(alpha) * 48 + 0.5),
+                Light = light, U0 = u0, V0 = v0, U1 = u1, V1 = v1
+            });
+        }
+
+        private void Append(int layer, Patch patch)
+        {
             if (++_count == _patches.Length) Array.Resize(ref _patches, _count * 2);
             int last = _tail[layer];
             if (last == 0) _head[layer] = _count;
             else _patches[last].Next = _count;
             _tail[layer] = _count;
-            _patches[_count] = new Patch
-            {
-                A = a, B = b, C = c, D = d, Image = image, Alpha = (int)(Clamp(alpha) * 48 + 0.5),
-                Light = light, U0 = u0, V0 = v0, U1 = u1, V1 = v1
-            };
+            _patches[_count] = patch;
         }
+
+        private Point[] _gridXY = new Point[8192], _gridUV = new Point[8192];
+        private double[] _gridLight = new double[8192];
+        private int _gridCount;
+
+        // Reserve a grid of vertices. Fill all of them with Node before the frame is presented.
+        private int Grid(int layer, BitmapSource image, int cols, int rows, double alpha = 1)
+        {
+            int first = _gridCount;
+            _gridCount += cols * rows;
+            if (_gridCount > _gridLight.Length)
+            {
+                int size = _gridCount * 2;
+                Array.Resize(ref _gridXY, size); Array.Resize(ref _gridUV, size); Array.Resize(ref _gridLight, size);
+            }
+            if (image != null && alpha >= .01)
+                Append(layer, new Patch { Image = image, Alpha = (int)(Clamp(alpha) * 48 + .5), First = first, Cols = cols, Rows = rows });
+            return first;
+        }
+
+        private void Node(int index, V p, double u, double v, double light)
+        {
+            _gridXY[index] = ToWindow(p);
+            _gridUV[index] = new Point(u, v);
+            _gridLight[index] = light;
+        }
+
+        private void Hide(int index) { _gridLight[index] = double.NaN; }
 
         private void Sprite(int layer, BitmapSource image, V center, double width, double height,
             double angle = 0, double alpha = 1, double light = 1, double u0 = 0, double v0 = 0, double u1 = 1, double v1 = 1)
@@ -91,12 +124,20 @@ namespace FlyingSwordTrail
         private readonly Point[] _xy = new Point[4], _uv = new Point[4];
         private Point ToWindow(V p) { return new Point(_ox + p.X * _sx, _oy + p.Y * _sy); }
 
-        private void Present(StripMesh mesh)
+        private void Present(StripMesh foreground, StripMesh lake)
         {
+            StripMesh mesh = lake ?? foreground;
             BitmapSource image = null;
             int alpha = 0, size = 0;
             for (int layer = 0; layer < _head.Length; layer++)
             {
+                // The first three layers hold the lake and the rushing surface.
+                if (lake != null && layer == 3)
+                {
+                    if (image != null) mesh.EndBatch();
+                    image = null;
+                    mesh = foreground;
+                }
                 for (int i = _head[layer]; i != 0; i = _patches[i].Next)
                 {
                     Patch p = _patches[i];
@@ -108,6 +149,13 @@ namespace FlyingSwordTrail
                         mesh.BeginBatch(image, alpha / 48.0);
                         size = 0;
                     }
+                    if (p.Rows > 0)
+                    {
+                        mesh.AddSheet(_gridXY, _gridUV, _gridLight, p.First, p.Cols, p.Rows);
+                        _patches[i].Image = null;
+                        size += p.Cols * p.Rows / 4 + 1;
+                        continue;
+                    }
                     _xy[0] = ToWindow(p.A); _xy[1] = ToWindow(p.B); _xy[2] = ToWindow(p.C); _xy[3] = ToWindow(p.D);
                     _uv[0] = new Point(p.U0, p.V0); _uv[1] = new Point(p.U1, p.V0);
                     _uv[2] = new Point(p.U1, p.V1); _uv[3] = new Point(p.U0, p.V1);
@@ -118,7 +166,7 @@ namespace FlyingSwordTrail
                 _head[layer] = _tail[layer] = 0;
             }
             if (image != null) mesh.EndBatch();
-            _count = 0;
+            _count = _gridCount = 0;
         }
 
         // Intensity and hue share one texture, so every spark in a shower can share a draw call.
@@ -202,6 +250,21 @@ namespace FlyingSwordTrail
             V unit = ab / len;
             PaintLight(layer, (a + b) * 0.5, unit * (len * 0.5 + Math.Min(0.36 * w, 0.6)),
                 unit.Perp * w, rgb, energy * Math.Min(1, radius * 1.55 / w), true);
+        }
+
+        // A smooth band of light along a path. Separate lines would show a bright tick wherever two of them overlap.
+        private void Ribbon(int layer, V[] path, int count, double[] radius, int rgb, double energy)
+        {
+            if (count < 2 || energy < .003) return;
+            int j = 2 * Hue(rgb) + 1, k = Math.Min(Shades, Math.Max(1, (int)(Math.Sqrt(energy) * 10 + .5)));
+            double u = (k - .5) / Shades, v = (j + .5) * .5 / Hues.Length, dv = .465 * .5 / Hues.Length;
+            int g = Grid(layer, _art.Light, 3, count);
+            for (int i = 0; i < count; i++)
+            {
+                V side = (path[Math.Min(count - 1, i + 1)] - path[Math.Max(0, i - 1)]).Unit.Perp * (radius[i] * 1.55);
+                // Skia drops triangles without any area in the picture, so u has to move a little.
+                for (int n = 0; n < 3; n++) Node(g + 3 * i + n, path[i] + side * (n - 1), u + ((i & 1) == 0 ? -.1 : .1) / Shades, v + dv * (n - 1), 1);
+            }
         }
 
         private void Bolt(int layer, V a, V b, double spread, double radius, int seed, double time, double energy, int rgb)

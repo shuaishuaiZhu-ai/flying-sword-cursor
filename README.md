@@ -20,14 +20,14 @@
 ### 4. 更多内置精雕剑阵：八卦天罡剑阵 & 五行圣剑大阵
 ![八卦与五行剑阵](preview/sword_array_preview.png)
 
-### 5. 万剑归宗 · 大庚剑阵 · 一剑开天（41 秒）
-![大庚剑阵从剑轮入湖、双环受击、天剑出云、三重加持到一剑破阵](preview/myriad_swords.jpg)
+### 5. 万剑归宗 · 大庚剑阵 · 一剑开天（46 秒）
+![七十二剑出阵、天池两仪环、天剑出云、三重加持、破核和日出](preview/myriad_swords.jpg)
 
-在 Windows 托盘或 Mac 菜单栏打开 **霸气剑阵 → 万剑归宗 · 长版 41 秒（大庚剑阵 · 一剑开天）**。选择后画三圈，或点「立即在屏幕中央释放剑阵」。按 **Esc** 可随时收阵。默认仍为短版大庚剑阵，重启后会记住上次的选择。
+在 Windows 托盘或 Mac 菜单栏打开 **霸气剑阵 → 万剑归宗 · 长版 46 秒（大庚剑阵 · 一剑开天）**。选择后画三圈，或点「立即在屏幕中央释放剑阵」。按 **Esc** 可随时收阵。默认仍为短版大庚剑阵，重启后会记住上次的选择。
 
-短版大庚剑阵的飞剑掠过镜头，阵心露出天池。两股剑河在铜环和玉环上各留下一道伤痕。七十二剑借反震之势合轮，直入云海。
+剑轮成形，第一柄剑破云直抵天池。七十二剑相继离阵，在铜环和玉环上各留下一道剑痕，又被反震掀上云端。
 
-巨剑从云中缓缓垂落，剑尖先露，护手下方浮现青元天箓。九霄神雷沿刃分岔，七十二道剑痕汇入剑尖。两道旧痕转到同一条线上，剑锋先裂玉、再断铜，贯穿星核。天光洒落湖面，云幕分开，最后一剑飞回桌面上的鼠标。五种剑型各有对应的巨剑，移动鼠标可改变归剑落点。
+巨剑从雷云中缓缓垂下，三重符阵依次展开。金雷沿着剑刃游走，剑锋沿旧痕破开双环，贯穿星核。浪墙分开，阳光重回湖面。画面向两侧退去，露出你的桌面，最后一柄小剑追着鼠标落回指针。五种剑型都有对应的巨剑。
 
 ---
 
@@ -94,11 +94,13 @@
   ```powershell
   .\build.ps1 -SkipCursors
   ```
-- **完整重新生成全部 5 套飞剑指针 + 剑阵素材 + 编译主程序**（需要 Python 3 + `Pillow` 9.1 以上 + `numpy`，剑阵的三维模型还需要 [Blender](https://www.blender.org/) 4.5，放进 `PATH` 或用环境变量 `BLENDER` 指定。模型渲染只用处理器，共约 9 小时 CPU 时间，8 核电脑估计要 1 小时左右）：
+- **重新生成 5 套指针和基础剑阵素材，再编译主程序**（需要 Python 3 + `Pillow` 9.1 以上 + `numpy`，剑阵的三维模型还需要 [Blender](https://www.blender.org/) 4.5，放进 `PATH` 或用环境变量 `BLENDER` 指定。模型渲染只用处理器，共约 9 小时 CPU 时间，8 核电脑估计要 1 小时左右）：
   ```powershell
   pip install pillow numpy
   .\build.ps1
   ```
+
+  长版另用仓库 `effects/` 中预先烘焙的剑身截面（`blade_*.mesh`）、近景贴图和天池布景。构建时请保留这些文件。
 
 - **构建 macOS 版**（在 Mac 或 Linux 上都可以，需要 [.NET 10 SDK](https://dotnet.microsoft.com/download)；在 Linux 上签名还需要 [`rcodesign`](https://github.com/indygreg/apple-platform-rs/releases)）：
   ```bash
@@ -120,6 +122,7 @@ flying-sword-cursor/
 ├── build.ps1                     # 一键从源码构建脚本
 ├── src/
 │   ├── FlyingSwordTrail.cs       # 剑尾、手势识别、四种剑阵（两个系统共用）与 Windows 托盘控制
+│   ├── Heaven*.cs                # 长版剑阵的运镜、布景、剑身和归剑动画
 │   ├── generate_swords.py        # 5 大仙侠神剑高清 .ani/.cur/.ico 生成器
 │   ├── sword_model.py            # 指针用的五把神剑模型与离线渲染器
 │   ├── array_models.py           # 剑阵的三维模型：五把剑、巨剑、金环、玄晶、山谷（在 Blender 里运行）
@@ -130,7 +133,7 @@ flying-sword-cursor/
 │   ├── WpfShim.cs                # 用 Skia 实现特效源码用到的那部分 WPF 绘图接口
 │   ├── Native.cs                 # 鼠标位置、显示器、透明穿透窗口、隐藏系统箭头
 │   └── MacApp.cs                 # 菜单栏程序、飞剑指针、渲染循环
-├── effects/                      # 剑阵阵盘、光效、雷电、花瓣贴图（主程序运行时读取）
+├── effects/                      # 剑身截面、布景和剑阵贴图（主程序运行时读取）
 ├── cursors/                      # 5 套神剑预生成指针与剑阵剑图 (qingming/chixiao/zidian/shuanghua/xuanyuan)
 └── preview/                      # 实机效果预览图
 ```

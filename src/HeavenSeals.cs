@@ -4,20 +4,16 @@ namespace FlyingSwordTrail
 {
     internal sealed partial class HeavenScene
     {
-        private SealPainter sealPainter;
-
-        private void DrawSeals(double e)
-        {
-            if (sealPainter == null) sealPainter = new SealPainter(this);
-            sealPainter.Draw(e);
-        }
-
         private sealed class SealPainter
         {
             private const int Ink = 0xff9d38, Warm = 0xffde91, Cyan = 0x48ffdb, Mint = 0x92ffcc;
-            private const int Honey = 0xffc559, Bright = 0xffefc6, Mist = 0x98d8ff, SkyGold = 0xffac50;
+            private const int Honey = 0xffc559, Bright = 0xffefc6, Mist = 0x98d8ff;
+            private const int Violet = 0x9eaaff;
+            private static readonly int[] Currents = { Ice, Violet, 0xff5721 };
             private readonly HeavenScene scene;
-            private double t, flash, pixels, dist, aim, skyLight, skyFlash;
+            private double c, t, flash, pixels, dist, aim, skyFlash;
+            private V center, across;
+            private Colossus blade;
             private Point right, eye, vertical;
 
             public SealPainter(HeavenScene owner) { scene = owner; }
@@ -48,22 +44,55 @@ namespace FlyingSwordTrail
             private static double Random(double x) { return Frac(Math.Sin(x*71.13+322.7)*17311.8181); }
             private static double Seq(double i, double k) { return Random(i*1.87777+k*4.241); }
 
-            public void Draw(double time)
+            // The original three rites share a clock. The outermost band stops with the point.
+            private static readonly double[] Rites =
             {
-                t = time;
-                flash = scene.Flash;
-                pixels = scene.Pen(1);
-                right = new Point(scene.Right.X, 0, scene.Right.Y);
-                eye = new Point(scene.Depth(1,0,0), scene.Depth(0,1,0), scene.Depth(0,0,1));
-                vertical = Cross(eye, right);
-                dist = scene._lens;
-                aim = scene._focus;
-                if (flash > .002) Sky();
+                20.95, 0, 21.50, .94, 21.98, 1.74, 22.45, 2.92, 23.62, 3.76,
+                24.35, 4.54, 24.92, 5.49, 25.24, 5.84, 26.2, 6.96, 27.45, 7.36,
+                28.52, 8.55, 29.73, 9.61, 31, 10.65, 31.87, 11.49, 32.69, 12.19, 32.82, 12.4
+            };
+
+            public void Draw(double time, Colossus sword)
+            {
+                c = time;
+                t = Along(Rites, 2, 1, c);
+                blade = sword;
+                flash = 1.1*Pulse(5.86,.076,t) + 1.61*Pulse(6.36,.081,t)
+                    + 1.226*Pulse(6.96,.066,t) + .55*Range(5.64,6.07,6.89,7.411,t);
+                skyFlash = Clamp(flash*.69);
+                // Follow the blade through the descending ranks without foreshortening the outer text.
+                double gate = Step(23.41,25.14,c), wheel = Step(27.31,29.58,c);
+                double gather = Step(31,31.57,c);
+                double az = -.28 + .52*Step(21,23.72,c) + .34*Step(24.25,26.44,c) - 1.08*Step(27.16,31.06,c);
+                double el = -.54 + .077*gate -.091*Dip(c) -.288*wheel;
+                double cloud = Skyward(c), shore = Earthward(c);
+                az += .09*cloud - .04*shore;
+                el += .049*cloud - .032*shore;
+                right = P(az+Pi/2,1,0);
+                eye = P(az,Math.Cos(el),Math.Sin(el));
+                vertical = Cross(eye,right);
+                dist = 23+5*gate+3*wheel;
+                aim = 5.47-.04*gate-3.29*wheel;
+                pixels = 139-31*gate-27*wheel+6*Step(29.54,31,c);
+                pixels += 4*cloud - 2*shore;
+                pixels *= 1-.16*Step(590,1300,scene._halfHeight);
+                V tip = scene.At(sword.Tip), axis = scene.At(sword.At(1.45,0,0));
+                double tilt = .047*Math.Sin(1.44*c)*(1-gate) - .018*wheel;
+                across = D(tilt);
+                double baseY = 511+49*gate-32*wheel;
+                double follow = Math.Min(191,Math.Max(-176,tip.Y-795));
+                center = new V(axis.X,baseY+.56*follow);
+                center.Y -= 17*cloud + 12*shore;
+                center = Mix(center,new V(960,541),gather);
                 Wind();
                 Scriptures();
                 Thunder();
-                Wheel();
-                Spine();
+                Trinity();
+            }
+
+            public V Station(double side, double height)
+            {
+                return View(right*side+new Point(0,height,0));
             }
 
             private struct Mark
@@ -84,7 +113,7 @@ namespace FlyingSwordTrail
 
             private Mark At(Point p, double w, double power)
             {
-                return new Mark(scene.Project(p.X,p.Y,p.Z), Facing(p), Scale(p)*w, power);
+                return new Mark(View(p), Facing(p), Scale(p)*w, power);
             }
 
             // Compare with the blade at the same height, even when looking down into the wheel.
@@ -93,11 +122,11 @@ namespace FlyingSwordTrail
                 double w = (a.Width+b.Width)*.5;
                 double e = (a.Energy+b.Energy)*.5*Math.Min(1,w/.63);
                 if (e < .026) return;
-                scene.Line(a.Front+b.Front > .14 ? 52 : 41, a.Pos, b.Pos, Math.Max(1.02,w*1.22), color,
+                scene.Line(a.Front+b.Front > .14 ? 42 : 26, a.Pos, b.Pos, Math.Max(1.02,w*1.22), color,
                     Math.Min(2.3,e*(.83+1.54/(1+3.5*e))));
             }
 
-            private readonly Mark[] brush = new Mark[256], hair = new Mark[64];
+            private readonly Mark[] brush = new Mark[256];
 
             // Project a shared edge at each sample. Overlapping line caps leave bright ticks in close-up.
             private void Ribbon(Mark[] path, int n, int color)
@@ -116,7 +145,7 @@ namespace FlyingSwordTrail
                     {
                         e *= .83+1.54/(1+3.5*e);
                         double u = (Math.Min(Shades,(int)(Math.Sqrt(e)*10+.5))-.5)/Shades;
-                        scene.Quad(a.Front+b.Front > .14 ? 52 : 41,scene._art.Light,
+                        scene.Quad(a.Front+b.Front > .14 ? 42 : 26,scene._art.Light,
                             a.Pos-rim,b.Pos-side,b.Pos+side,a.Pos+rim,1,1,
                             u-.10/Shades,row-dv,u+.10/Shades,row+dv);
                     }
@@ -136,7 +165,7 @@ namespace FlyingSwordTrail
             {
                 energy *= Math.Min(1,rx/1.1)*Math.Min(1,ry/1.1);
                 if (energy < .013) return;
-                scene.Glow(p.Front > .07 ? 53 : 42, p.Pos, Math.Max(1.1,rx), color,
+                scene.Glow(p.Front > .07 ? 43 : 27, p.Pos, Math.Max(1.1,rx), color,
                     Math.Min(3,energy), Math.Max(1.1,ry));
             }
 
@@ -145,7 +174,7 @@ namespace FlyingSwordTrail
             {
                 if (energy < .012) return;
                 V d = b.Pos-a.Pos;
-                scene.Glow(a.Front+b.Front > .14 ? 51 : 40,(a.Pos+b.Pos)*.5,
+                scene.Glow(a.Front+b.Front > .14 ? 41 : 25,(a.Pos+b.Pos)*.5,
                     d.Length*.92+radius*.65,color,Math.Min(3,energy),radius,Math.Atan2(d.Y,d.X));
             }
 
@@ -204,67 +233,10 @@ namespace FlyingSwordTrail
                 Star(p,.124,color,power*.51*Step(.89,1,progress),.28);
             }
 
-            // The last visible sample always survives simplification so the nib follows the original clock.
-            private void Glyph(int id, Point center, Point across, Point up, int color, double e, double progress,
-                double error, double sway = 0, double phase = 0, double frequency = 4, bool sky = false)
-            {
-                if (progress <= 0 || e < .012) return;
-                double[] data = SealGlyphs[id];
-                double pen = (data.Length*.25-1)*progress;
-                int last = (int)Math.Ceiling(pen)*4;
-                double size = across.Length;
-                bool writing = sway != 0 && progress < 1;
-                bool close = t < 4.3 && size > .3;
-                int count = 0;
-                Mark prev = new Mark();
-                for (int i = 0; i <= last; i += 4)
-                {
-                    double keep = data[i+3];
-                    if (keep >= 0 && keep < error && i < last) continue;
-                    double x = data[i], y = data[i+1], w = data[i+2];
-                    // Interpolate up to the brush tip, never across a pen lift.
-                    if (i == last && keep >= 0)
-                    {
-                        double back = i*.25-pen;
-                        x = Mix(x,data[i-4],back);
-                        y = Mix(y,data[i-3],back);
-                        w = Mix(w,data[i-2],back);
-                    }
-                    double wet = writing ? Step(11,0,pen-i*.25)*Step(1,.95,progress) : 0;
-                    if (sway != 0) x += sway*Math.Sin(frequency*y+phase);
-                    Point p = center+across*x+up*y;
-                    Mark m;
-                    if (sky)
-                    {
-                        V q = SkyPoint(p.X,p.Y);
-                        double k = 1/(1-.152*p.Y);
-                        m = new Mark(scene.Plane(q.X,q.Y),-7,Math.Min(.037*pixels/(1+7/dist),
-                            w*size*k*1080/11),e);
-                    }
-                    else m = At(p,Math.Max(.00165,Math.Min(.037,w*size))*(1+.53*wet),e*(1+.62*wet));
-                    if (close)
-                    {
-                        if (keep < 0) { Ribbon(brush,count,color); count = 0; }
-                        brush[count++] = m;
-                    }
-                    else if (keep >= 0) Stroke(prev,m,color);
-                    prev = m;
-                }
-                if (close) Ribbon(brush,count,color);
-                if (progress < 1)
-                {
-                    double k = pixels*1.8*(sky ? 1/(1+7/dist) : 1);
-                    double power = e*Step(1,.94,progress);
-                    Spot(prev,.033*k,.033*k,Warm,power*2.2);
-                    Spot(prev,.135*k,.135*k,color,power*(writing ? .66 : .23));
-                    if (writing) Spot(prev,.22*k,.009*k,Bright,power*.83);
-                }
-            }
-
             private void Wind()
             {
                 double inrush = Range(1,2.95,3.99,4.84,t), sparks = Range(4.5,5.89,7.64,8.59,t);
-                double light = (.23+.79*Step(.63,2.5,t)+sparks)*Step(12.77,11.71,t);
+                double light = (.23+.79*Step(.63,2.5,t)+sparks)*Range(0,.31,11.71,12.37,t);
                 if (light <= 0) return;
                 for (int i = 0; i < 720; i++)
                 {
@@ -297,299 +269,268 @@ namespace FlyingSwordTrail
                 }
             }
 
+            private V View(Point p)
+            {
+                double u = p.X*right.X+p.Z*right.Z;
+                double v = p.X*vertical.X+(p.Y-aim)*vertical.Y+p.Z*vertical.Z;
+                return center+(across*u-across.Perp*v)*Scale(p);
+            }
+
+            // Lines in edict.png are unrolled bands. Each can move through the cloud independently.
+            private void Inscription(int row, double y, double radius, double width, double angle,
+                double alpha, double write = 1, bool above = false)
+            {
+                if (radius < .09 || width <= .01 || alpha < .015 || write < .002) return;
+                double inner = radius - width*.5, outer = radius + width*.5;
+                double v = row*160.0/2304, end = v+160.0/2304;
+                int count = row == 3 ? 168 : row == 6 ? 180 : radius < 3 ? 96 : 144;
+                double lead = Tau/count, step = above ? -lead : lead;
+                Point ray = P(angle,1,0), origin = new Point(0,y,0);
+                Point a = origin+ray*outer, b = origin+ray*inner;
+                V va = View(a), vb = View(b);
+                for (int i = 1; i <= count; i++)
+                {
+                    double theta = angle+step*i;
+                    ray = P(theta,1,0);
+                    Point c = origin+ray*outer, d = origin+ray*inner;
+                    V vc = View(c), vd = View(d);
+                    double u = (i-1)/(double)count;
+                    double wet = write < 1 ? Step(Frac(u*4)*.89,Frac(u*4)*.89+.11,write) : 1;
+                    if (wet > .009)
+                    {
+                        int layer = Facing(a+c) > 0 ? 41 : 24;
+                        scene.Quad(layer,scene._art.Edict,va,vc,vd,vb,alpha*wet,1,
+                            (8+4080*u)/4096,v,(8+4080.0*i/count)/4096,end);
+                    }
+                    va = vc; vb = vd; a = c;
+                }
+                if (write < 1)
+                    for (int i = 0; i < 4; i++)
+                    {
+                        double theta = angle+(above ? -1 : 1)*(i+write)*Pi*.5;
+                        Glint(P(theta,radius,y),.17,row < 3 || row == 8 ? Cyan : row >= 4 && row <= 7 ? Violet : Honey,
+                            alpha*Math.Sin(Pi*write)*1.56);
+                    }
+            }
+
+            // The ink of the central seal transfers onto the blade. Outer gates pass around it.
+            private void SealEye(int gate, Point center, Point x, Point z, double alpha)
+            {
+                if (alpha < .015) return;
+                double ox = gate < 0 ? 272 : 768+440*gate;
+                double size = gate < 0 ? 260 : 217;
+                int n = gate < 0 ? 10 : 4;
+                for (int j = 0; j < n; j++)
+                {
+                    double h = 1-2.0*j/n, h1 = 1-2.0*(j+1)/n;
+                    Point first = center+z*h, last = center+z*h1;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double a = 2.0*i/n-1, b = 2.0*(i+1)/n-1;
+                        Point left = x*a, rightEdge = x*b;
+                        int layer = gate < 0 || Facing(center) > 0 ? 43 : 25;
+                        scene.Quad(layer,scene._art.Edict,
+                            View(first+left),View(first+rightEdge),View(last+rightEdge),View(last+left),
+                            alpha,1,(ox+a*size)/4096,(2032-h*size)/2304,(ox+b*size)/4096,(2032-h1*size)/2304);
+                    }
+                }
+            }
+
+            // Thin shafts describe the volume between registers, including when the plane is edge-on.
+            private void Shafts(double radius, double height, double reach, double spin, double light, int color)
+            {
+                if (light < .01 || radius < .12) return;
+                for (int i = 0; i < 64; i++)
+                {
+                    double k = Seq(i,2), width = i%8 == 0 ? .38 : .08+.18*Seq(i,9);
+                    double a = spin+Tau*(i+.37*Seq(i,5))/64;
+                    double h = reach*(.21+.69*k+.10*Math.Sin(t*5+13*i));
+                    Point p = P(a,radius,height), q = p+new Point(0,h,0);
+                    double e = light*(i%8 == 0 ? 1 : .29+.35*k);
+                    Mark foot = At(p,0,0), crown = At(q,0,0);
+                    Bloom(foot,crown,width*pixels,color,e*.27);
+                    if (i%4 != 0) continue;
+                    Star(p,.19,color,e,.09);
+                    Star(p,.014,Mist,.76*e,.44);
+                    Bloom(foot,crown,.031*pixels,color,e*.25);
+                }
+            }
+
+
             private void Scriptures()
             {
-                if (t <= .38 || t >= 11.49) return;
-                double curl = Step(3.25,4.11,t), fade = Step(10.38,11.49,t);
-                double energy = (1-.71*Step(3.79,4.63,t)-.21*Step(7.57,9.22,t))*(1-fade);
-                double holding = Math.Max(0,Math.Min(.74,t-10.04));
-                double start = -1.31+.54*t-.34*Math.Max(0,t-3.24)+curl*.35+.8*fade-.2*holding;
-                double r = (.81+2.61*Step(.42,2.11,t))*(1-.26*curl)*(1-.89*fade);
-                double y = 6.16+.045*Math.Sin(t*2.24)-3.71*fade;
-                if (t < 2.04)
-                {
-                    double h = Step(.38,.617,t)*energy, spread = Step(.36,1.43,t);
-                    Point p = new Point();
-                    int n = (int)Math.Ceiling(60*spread);
-                    for (int j = 0; j <= n; j++)
-                    {
-                        double u = spread*j/n;
-                        p = P(.11-4.1*u+Math.Sin(u*6.3)*.44,Mix(.17,r,u),6.63-.37*u+.14*Math.Sin(2*Tau*u));
-                        brush[j] = At(p,.007+.024*Math.Sin(Pi*u),h*2.26*Step(2.04,1.32,t));
-                    }
-                    Ribbon(brush,n+1,Mint);
-                    Glint(p,.36,Cyan,h*Step(1.7,1.17,t));
-                }
+                if (t <= .055 || c >= 31.64) return;
+                double bloom = Step(.055,1.05,t), open = Step(.24,1.83,t);
+                double split = Step(1.81,3.16,t), close = Step(31,31.64,c);
+                double gate = Step(23.41,24.78,c), wheel = Step(27.26,28.97,c);
+                double ink = bloom*(1-close)*(1-.44*gate+.10*wheel);
+                double h = 6.91-2.29*split-.09*close+1.49*gate-1.17*wheel;
+                double size = (.28+1.15*bloom)*(1-.77*close);
+                double angle = .07+.96*t+1.74*close;
+                double breath = Range(.055,.37,.44,1.54,t)+Pulse(3.64,.22,t);
+                Glint(new Point(0,h,.12),.47,Cyan,breath);
+                SealEye(-1,new Point(0,h,0),P(angle+Pi/2,size,0),P(angle,size,0),ink*.92);
+
+                double radius = (.34+.66*open)*(1-.81*close)*(1-.27*gate);
+                double a = .21+.39*t+.51*open+1.73*close;
+                double b = -.07-.27*t+.98*close;
+                double upper = 6.91+1.21*split-.08*gate+1.04*wheel;
+                Inscription(0,h+.32*split,radius*1.87,radius*.94,a,ink,Step(.28,1.34,t));
+                Inscription(1,7.17-.47*split-1.46*close,radius*2.98,radius*1.05,b,ink,Step(.48,1.68,t));
+                Inscription(2,upper,4.05*radius,.99*radius,a-.36,.91*ink,Step(.63,1.93,t));
+                Inscription(8,upper+.14*split,4.78*radius,.51*radius,b,.94*ink,Step(.75,2.09,t));
+                double linger = Range(1.76,2.88,3.63,4.29,t);
+                Shafts(4.69*radius,upper,-2.53-.98*split,b,ink*open*.91,0x409ab7);
+                Shafts(1.9*radius,h,2.87*split,-a,ink*split*.44,Cyan);
+                Inscription(8,h+.12,4.66*(1-.89*close),.33*(1-.8*close),-a,.67*linger,Step(1.44,2.47,t));
                 for (int i = 0; i < 8; i++)
                 {
-                    double a = start+i*Pi/4, age = t-.664-.131*i;
-                    double born = Step(0,.7,age), s = Step(0,.39,age)*energy;
-                    if (s <= 0) continue;
-                    double stagger = Math.Sin(2.5*t+.8*i)*.156, yy = y+stagger;
-                    Point radial = P(a,1,0), tangent = P(a+Pi/2,1,0);
-                    double near = Clamp(Facing(radial)*.5+.5);
-                    // Preserve the silhouette as a foreground glyph crosses the guard.
-                    double clear = Step(.18,.93,r*Math.Abs(radial.X*right.X+radial.Z*right.Z));
-                    double power = s*(.146+near*.78)*(.31+.69*clear)*(1+.23*Pulse(3.065,.21,t));
-                    bool major = i%2 == 0;
-                    double size = (major ? .685 : .536)*(1-.33*curl)*(1-.64*fade);
-                    double turned = tangent.X*right.X+tangent.Z*right.Z;
-                    Point axis = (tangent*(.47*turned)+right*.53).Unit*size;
-                    Point center = P(a,r+.32*(1-born),yy+.17*size), up = P(a,(.12+.41*curl)*size,size);
-                    double phase = t*3+i;
-                    Glyph(major ? (i == 2 ? 0 : i == 6 ? 4 : 8) : i,center,axis,up,major ? Warm : Mint,
-                        1.45*power*(.74+.26*Math.Abs(turned)),Step(.01,1.035,age),
-                        .008+.027*curl+.022*fade,.041,phase);
-                    double knot = power*Step(.59,1.16,age);
-                    Glint(center-up*.95+axis*(.041*Math.Sin(phase-3.8)),.139,Cyan,knot*.93);
-                    Bloom(At(center-up*.65,0,0),At(center+up*.7,0,0),size*pixels*1.64,major ? Warm : Cyan,power*.36);
-                    Star(center,1.02,Cyan,power*.18);
-                    Star(center+up*.59,.38,major ? Warm : Mint,power*.19);
-                    Bloom(At(P(a-.48,r,yy),0,0),At(P(a+.48,r,yy),0,0),size*pixels*1.49,Cyan,power*.135);
-                    Star(center-up*.56,.36,major ? Warm : Mint,power*.22);
-                    double f = Step(.16,.925,age);
-                    int count = (int)Math.Ceiling(f*(15-8*curl-2*fade));
-                    for (int d = -1; d <= 1 && count > 0; d += 2)
+                    double s = b+Tau*(i+.5)/8;
+                    double note = Pulse(1.53+.18*i,.16,t);
+                    double hit = Step(1.04+.13*i,1.66+.13*i,t)*ink;
+                    Point top = P(s,4.78*radius,upper);
+                    Point foot = P(s,4.78*radius,h+.12);
+                    Bloom(At(top,0,0),At(foot,0,0),pixels*.38,Cyan,hit*split*(.12+.48*note));
+                    Star(top,.094,Mist,hit*(.79+2.07*note),.35);
+                    Glint(foot,.157,Mint,hit*(.62+note));
+                    for (int q = 0; q < 3; q++)
                     {
-                        Mark tail = new Mark(), gold = new Mark();
-                        for (int j = 0; j <= count; j++)
-                        {
-                            double u = f*j/count, sn = Math.Sin(Pi*u), wave = Math.Sin(Tau*u);
-                            Point p = P(a+d*(.173+.21*u+.067*wave),r*(1-.65*u)+.16*Math.Sin(u*6.28),
-                                y+.03-.24*sn+stagger*(1-u));
-                            Join(ref tail,p,.013*Math.Pow(sn,.78),Cyan,power*1.23,j == 0);
-                            p = P(a+d*(.38*Math.Pow(u,.94)+.036*wave),r*(1-.27*u),yy-.47+.36*u);
-                            Join(ref gold,p,.014*sn,Ink,power*1.15,j == 0);
-                        }
+                        double u = (t-2.57-.117*i-.091*q)*1.23;
+                        Flight(s,4.76*radius,upper-.46*q,1.37,5.32,.17,u,q == 0 ? Gold : Cyan,1.53,i);
                     }
-                    // The long cloud stroke rolls back into the upper stroke of each seal.
-                    if (curl < 1 && count > 0)
-                    {
-                        double side = major ? 1 : -1;
-                        int n = (int)Math.Ceiling(f*(32+32*near));
-                        for (int j = 0; j <= n; j++)
-                        {
-                            double u = f*j/n, b = 8.44*u, v = 1-.87*u;
-                            Point p = center+axis*(side*(.89-.97*v*Math.Cos(b)-.21*u))
-                                +up*(.66+.43*v*Math.Sin(b)+.31*Math.Sin(Pi*u)-.27*u)+radial*(.11*u);
-                            brush[j] = At(p,.026*Sq(Math.Sin(Pi*u))+.006*v,power*1.14*(1-curl));
-                        }
-                        Ribbon(brush,n+1,Mint);
-                    }
-                    double spread = Step(.34,1.056,age);
-                    Arc(a+.1,.569,r+.132,y-.04,.012,Ink,knot*1.69,spread,.085,a);
-                    Arc(a+.22,.41,r+.184,y+.121,.0055,Cyan,knot,spread,.031);
-                    Arc(a-.28,.515,r*.59,y-.023,.012,Cyan,knot*1.34,spread);
-                    double scale = .157*(1-.39*curl);
-                    for (int j = 0; j < 3; j++)
-                    {
-                        double th = a+.252+.14*j;
-                        Glyph((i+j+1)%8,P(th,r-.07,yy-.38),P(th+Pi/2,scale*(r-.07)/r,0),
-                            new Point(0,scale,0),Mint,knot*1.21,Step(.21+.134*j,1.12,age),t < 4.4 ? .049 : .105+.10*fade);
-                    }
-                    for (int j = 0; j < 13; j++)
-                    {
-                        double u = Frac(Seq(i*20+j,2)+.62*t), aa = a+.136*Math.Sin(j*83)+.14*u;
-                        Star(P(aa,r*(1+.035*Math.Cos(i+j)),yy+u*1.06-.47),.007,Cyan,power*Math.Sin(Pi*u)*1.8,.032*Seq(j+i,7));
-                    }
-                    for (int j = 0; j < 5; j++)
-                        Flight(a+j*.057,r,yy+.31*Math.Sin(7.43*j),.38,5.863,.173,
-                            (t-2.899-.062*i-j*.107)*1.673,j%2 == 1 ? Warm : Cyan,power*1.37,i+j);
+                    Glint(P(s,.22,h),.31,Cyan,Pulse(3.62+i*.084,.079,t)*1.63);
                 }
-                double focus = Range(1.418,2.884,3.84,4.29,t);
-                for (int k = 0; k < 7 && focus > 0; k++)
+                for (int j = 0; j < 2; j++)
                 {
-                    double a = .69*t+Tau*k/7;
-                    double sweep = Step(1.418+.098*k,2.56+.098*k,t);
-                    if (sweep <= 0) continue;
-                    int n = (int)Math.Ceiling(44*sweep);
-                    for (int j = 0; j <= n; j++)
+                    double a0 = angle+Pi*j;
+                    Point eyelet = P(a0,size*.392,h);
+                    double flow = ink*Step(.26,.95,t)*(.27+.73*Pulse(2.84+.25*j,.23,t));
+                    // Each eye carries one current down. They cross at different depths.
+                    double dive = (t-1.51-.23*j)/2.08;
+                    if (dive > 0 && dive < 1.21)
                     {
-                        double u = j*sweep/n, sn = Math.Sin(Pi*u);
-                        double h = y+.61*Math.Cos(5.1*u+.43)-.54*u;
-                        double rr = r+.47*sn+.12*Math.Sin(Tau*u);
-                        Point p = P(a+1.37*u,rr,h);
-                        brush[j] = At(p,.031*sn*sn,focus*(.29+.46*sn));
-                        hair[j] = At(p+new Point(0,.105*sn,0),.009*sn,focus*.74);
+                        double k = Range(0,.23,.81,1.21,dive);
+                        int tint = j == 0 ? Warm : Cyan;
+                        for (int l = 0; l < 37; l++)
+                        {
+                            double f = l/36.0, u = dive-.37*(1-f);
+                            double wave = Step(0,1,u);
+                            double turn = a0+6.78*wave;
+                            double r = Mix(4.07,.53,wave);
+                            Point q = P(turn,r,upper+(h-upper)*wave);
+                            brush[l] = At(q,.042*f,k*f*1.55);
+                            if (l == 36) Glint(q,.23,tint,k*1.48);
+                            if (l % 4 == 0) Star(q,.28,tint,f*k*.23);
+                        }
+                        Ribbon(brush,37,tint);
                     }
-                    Ribbon(brush,n+1,Cyan);
-                    Ribbon(hair,n+1,Mint);
+                    Star(eyelet,.109,j == 0 ? Cyan : Warm,flow*1.14);
+                    Arc(a0-.85,1.76,radius*2.43,h+.41,.013,j == 0 ? Mint : Mist,flow*1.8,1,.078,angle);
                 }
+                Star(new Point(0,h,0),2.01,Cyan,.21*ink+.47*breath,.33);
             }
 
-            private void Spine()
-            {
-                double heat = Range(2.74,3.9,12.10,12.98,t);
-                double front = SpineFront(t);
-                // Two tapering brush tails pass behind the steel before settling on its edges.
-                double ink = Range(2.61,3.28,4.07,4.84,t);
-                if (ink > 0)
-                {
-                    double head = Step(2.61,4.47,t);
-                    for (int d = -1; d <= 1; d += 2)
-                    {
-                        Mark tip = new Mark();
-                        for (int i = 0; i <= 24; i++)
-                        {
-                            double u = i/24.0, v = head-.48*(1-u);
-                            double r = .3+1.56*Sq(1-u), h = 6.56-2.17*v+.17*(1-u)*d;
-                            Point p = P(d*1.13+8.9*(head-v)+.18*Math.Sin(6*v)+.65*(1-head),r,h);
-                            Join(ref tip,p,.024*u*(1.4-u),Mint,ink*u*2.12,i == 0);
-                        }
-                        Spot(tip,9,10,Bright,ink*2.4);
-                        Spot(tip,23,72,Cyan,ink*.84);
-                    }
-                }
-                if (heat > 0)
-                {
-                    // The eight inscriptions remain between the raised ribs as the blade turns.
-                    Point face = new Point(-right.Z,0,right.X);
-                    for (int i = 0; i < 8; i++)
-                    {
-                        double h = 1.196+.713*i+.007*i*i;
-                        double s = Step(front,front+.32,h);
-                        if (s <= 0) continue;
-                        Point position = new Point(0,h,0)+face*.14;
-                        double ripple = .5+.5*Math.Cos(5.28*t+3.16*h);
-                        Glyph(7-i,position,right*.227,new Point(0,.397,0),Honey,
-                            heat*(.76+.75*ripple),s,pixels > 120 ? .018 : .047);
-                    }
-                    Point p = new Point(0,Math.Max(.01,front),0)+face*(.153*Clamp(front));
-                    Glint(p,.323,Honey,heat*1.6);
-                    Star(p,.694,Cyan,heat*.33*Step(4.7,4.12,t));
-                    Star(p,.694,Ink,heat*.2*Step(4.12,4.7,t));
-                }
-                if (t > 4.2) BladeThunder(front);
-            }
 
-            // A discharge owns its path until it dies. Its two contacts slide down the lit blade.
-            private void BladeThunder(double front)
-            {
-                double power = Range(4.2,5.31,14.7,15.55,t)*
-                    (1.38+1.04*Math.Min(flash,1)-.71*Step(7.55,8.83,t)+.34*Step(10.54,11.9,t));
-                if (power <= 0) return;
-                Point face = new Point(-right.Z,0,right.X);
-                double span = 7.23-Math.Max(.08,front);
-                for (int j = 0; j < 7; j++)
-                {
-                    double clock = t*(1.74+.97*Random(811+j))+Random(91+j);
-                    int seed = 313+j+11*(int)Math.Floor(clock);
-                    double life = (Frac(clock)-.13*Seq(seed,0))/(.53+.34*Seq(seed,1));
-                    double e = power*Range(0,.14,.42,1,life)*(.66+.64*Seq(seed,2));
-                    if (e < .036) continue;
-                    int side = j%2 == 0 ? 1 : -1;
-                    double run = .36+.23*Seq(seed,3), travel = Step(0,.92,life);
-                    double start = (1-run)*(.56*Seq(seed,4)+.44*travel);
-                    double a = 7.23-span*start, b = a-span*run*(.13+.87*Step(0,.42,life));
-                    Point root = right*(side*(.18+.14*Seq(seed,5)))+face*.14+new Point(0,a,0);
-                    Point hit = right*(side*(.31-.11*travel)*Math.Min(1,b))+face*.13+new Point(0,b,0);
-                    Lightning(root,hit,seed,e,.27+.24*Seq(seed,6),2,side);
-                    Mark m = At(hit,0,0);
-                    Spot(m,pixels*.073,pixels*.13,Warm,e);
-                    Spot(m,pixels*.24,pixels*.53,Ink,.48*e);
-                }
-            }
-
-            private static readonly double[] Corners = { .01,1.018,.001, .147,1.042,.011, .122,.9,.007,
-                .254,.904,.006, .176,.764,.017, .316,.755,.003, .183,.679,.007, .226,.659,.01, .032,.293,.001 };
             private static readonly double[] Strikes = { 5.844,5.913,6.418,6.339,6.932,6.991 };
 
+            // The sky and the lower register turn independently until their eight stations line up.
             private void Thunder()
             {
-                double write = Step(3.96,5.6,t), recede = Step(7.12,8.33,t), end = Step(10.55,11.79,t);
-                if (write <= 0 || end >= 1) return;
-                double radius = (.27+3.71*Step(4.11,5.64,t))*(1-.49*recede)*(1-.97*end);
-                double y = 4.01-2.74*end+.041*Math.Sin(t*3.26);
-                double q = (1-.87*recede)*(1-end), summon = Range(5.32,5.94,6.87,7.75,t);
-                double spin = -.7*(t-4.31-Math.Max(0,Math.Min(.74,t-10.04)))-.24-.4*Step(5.6,6.5,t)-.47*recede;
-                Star(P(.088,.167,4.036),.74,Ink,.19*Range(4.24,5.17,6.84,7.64,t));
-                for (int d = -1; d <= 1; d += 2)
-                {
-                    double hit = Step(4.12,d == 1 ? 4.94 : 5.26,t);
-                    double head = spin+(d == 1 ? 0 : Pi)+.9;
-                    if (t < 5.7)
-                    {
-                        double power = Range(4.035,4.26,5.05,5.72,t);
-                        Point p = P(head-2.75,radius*.13,y);
-                        for (int k = 1; k <= 6; k++)
-                        {
-                            double u = k*hit/6;
-                            Point next = P(head+2.75*(u-1),radius*(.13+.87*u),y+.132*Math.Sin(u*8.12+t)*u+d*.16*u);
-                            Lightning(p,next,96+(d+1)*8+k,1.65*power,.157*hit,0);
-                            p = next;
-                        }
-                        Glint(p,.44,Warm,1.52*power);
-                    }
-                    for (int k = 0; k < 3; k++)
-                    {
-                        double e = q*hit*Step(4.1,5.5,t)*(k == 0 ? 1.76 : .68/(k*.43+1));
-                        if (e < .018 || (k > 0 && e < .075 && recede > .6)) continue;
-                        Mark prev = new Mark();
-                        int n = (int)Math.Ceiling(hit*(k == 0 ? 48-15*recede : 31-11*recede));
-                        for (int i = 0; i <= n; i++)
-                        {
-                            double u = hit*i/n;
-                            Point p = P(head+u*2.47+.025*k,radius+(.39+.057*k)*Math.Sin(Pi*u*2.17+.13*k)
-                                +.109*Math.Sin(u*17+k*.31),y+d*((.63+.068*k)*Math.Cos(Pi*u*2.27+k*.17)+.059*k));
-                            Join(ref prev,p,.029/(1+k*.72)*Math.Pow(Math.Sin(Pi*u),.6),k == 0 ? Warm : Ink,e,i == 0);
-                        }
-                    }
-                }
+                if (t <= 3.74 || c >= 32.25) return;
+                double open = Step(3.76,5.18,t);
+                double lockIn = Step(5.47,5.84,t);
+                double retreat = Step(31.12,32.25,c), down = Step(31.12,32.12,c);
+                double wheel = Step(27.42,29.45,c);
+                double align = .54+Pi/8+.47*Step(6.97,8.16,t)+.55*wheel;
+                double angle = align-.89*(1-Step(3.76,4.79,t))+.39*retreat;
+                double high = align+1.52*(1-Step(4.07,5.46,t))-.59*retreat;
+                double y = 4.26-.66*down+3.51*wheel;
+                double height = 10.66-.84*lockIn-4.6*down-1.1*wheel;
+                double wet = open*(1-retreat)*(1-.57*wheel);
+                double r = (1.07+4.46*open)*(1-.81*retreat)*(1-.25*wheel);
+                double expand = Step(4.23,5.62,t);
+                double vault = (2+8.18*expand)*(1-.8*down);
+                double ceiling = expand*(1-down)*(1-.74*wheel);
+                Inscription(4,height,.67*vault,.162*vault,high-Pi/8,ceiling*(.76-.164*skyFlash),expand);
+                Inscription(6,height+.51,vault*.903,.153*vault,high*1.71,ceiling*.59,expand);
+                Inscription(7,height+.65,vault,.062*vault,high*1.42,ceiling*.82,expand);
+                Shafts(.74*vault,height,-5.24,high,ceiling*(.74+.19*flash),Violet);
+                Inscription(5,y,.58*r,.21*r,angle-Pi/8,wet*.89,Step(4.18,5.38,t));
+                Inscription(7,y,.741*r,.077*r,-1.3*angle,wet*.86,Step(4.19,5.51,t));
                 for (int j = 0; j < 8; j++)
                 {
-                    double ready = Step(4.32+.113*j,5.19+.108*j,t);
-                    if (ready <= 0) continue;
-                    double a = spin+j*Pi/4, rad = radius*(1+.033*Math.Sin(3*a+t*4.13)), yy = y+.48*Math.Cos(2*(a-spin));
-                    double power = q*ready*(.21+Clamp(.5+.5*Facing(P(a,1,0)))*.84)*(1+.24*flash);
-                    double size = (j%2 == 1 ? .484 : .646)*(1-.34*recede)*(1-.6*end);
-                    Point center = P(a,rad,yy), up = P(a,.11,size);
-                    Glyph(j%2 == 1 ? 5-j%4 : 9,center,right*size,up,Honey,power*1.82,ready,
-                        recede > .6 ? .042+.045*end : .011,.051/size,-t,5);
-                    Glint(center-up*.853+right*(.051*Math.Sin(-.853*5-t)),.155,Ink,power);
-                    Bloom(At(center-up*.77,0,0),At(center+up*.73,0,0),size*pixels*1.29,Ink,power*.29);
-                    Star(center,.95,Ink,power*.19);
-                    Bloom(At(P(a-.39,rad,yy),0,0),At(P(a+.39,rad,yy),0,0),size*pixels*1.75,Ink,power*.134);
-                    double a2 = a+Pi/4;
-                    Lightning(center-right*(.051*Math.Sin(t)),P(a2,radius,y+.48*Math.Cos(2*(a2-spin))),
-                        61+j,power*(.91+.67*summon),.26+.086*Math.Sin(t*3.9+j),1);
-                    for (int d = -1; d <= 1; d += 2)
+                    double delay = 3.89+.053*j;
+                    double arrive = Step(delay,delay+.63,t);
+                    if (arrive <= 0) continue;
+                    // The two paths cross at different altitudes, then settle onto the eight fixed trigrams.
+                    double phase = Step(4.54+.025*(j/2),5.49+.025*(j/2),t);
+                    double sideStep = j%2 == 0 ? 1 : -1;
+                    double orbit = angle+(j+sideStep*(1-phase))*Pi/4;
+                    double cross = sideStep*Math.Sin(Pi*phase);
+                    double power = arrive*(1-retreat)*(1-.52*wheel);
+                    double beat = Pulse(5.83+.55*(j%3),.153,t);
+                    double offset = .87*Range(6.84+.06*(j%3),7.50+.08*(j%3),7.72,8.32,t);
+                    Point foot = P(orbit,r*(1+.133*cross-.22*offset),y+.26*(1-phase)+.79*cross-offset);
+                    Point top = P(high+j*Pi/4,.71*vault,height);
+                    double size = r*(.19+.019*beat)*arrive*(1-.11*wheel);
+                    double side = Math.Abs(foot.X*right.X+foot.Z*right.Z);
+                    double show = .36+.64*Step(.21,1.63,side);
+                    Point x = P(orbit+Pi/2,size,0), z = P(orbit,size,.21*size);
+                    double tilt = Step(4.54,5.41,t)*Step(9.2,7.36,t);
+                    z.Y += .33*size*tilt*Math.Cos(orbit-.56);
+                    Relief(Facing(foot)>0 ? 42 : 25,5,foot,x*1.34,z*1.48,.69*power*show);
+                    SealEye(j,foot,x*.90,z*.90,show*power);
+                    double light = power*lockIn*(.42+.77*beat)*(1-.86*wheel);
+                    Bloom(At(top,0,0),At(foot,0,0),pixels*.69,Violet,.64*light);
+                    double release = (t-5.48-.55*(j%3))/.66;
+                    if (release > 0 && release < 1.19)
                     {
-                        Mark prev = new Mark();
-                        for (int k = 0; k < Corners.Length; k += 3)
-                        {
-                            Point p = P(a+d*(.079+Corners[k]),Corners[k+1]*radius,
-                                yy+.38*d*Math.Sin(k/3*.7)-.69*(1-Corners[k+1]));
-                            Join(ref prev,p,Corners[k+2]*1.42,Honey,power*1.08,k == 0);
-                        }
+                        double rush = Step(.02,.88,release);
+                        double heat = Range(0,.35,.59,1.19,release)*power;
+                        Point lead = top+(foot-top)*rush;
+                        Bloom(At(lead,0,0),At(lead+(top-foot)*.18,0,0),.13*pixels,White,heat*.94);
+                        Glint(lead,.28,White,1.34*heat);
+                        Arc(orbit-.95,.95,r*(.75+.25*rush),y,.042,White,1.21*heat,rush);
                     }
-                    if (j%2 == 0 && t < 7.9)
-                    {
-                        double z = .61+flash*.59;
-                        Lightning(center-up*.2+right*(.051*Math.Sin(-1-t)),P(a,.162,y+.72*Math.Sin(j+t*4.4)),
-                            129+j,z*Range(4.421,5.12,7.13,7.92,t),.63,2);
-                    }
-                    for (int k = 0; k < 6; k++)
-                        Flight(a,.97*rad,yy+.12*Math.Sin(k*4.3),-.55,3.847,.208,
-                            (t-6.915-.069*j-.117*k)*1.8,Ink,power*1.48,k*.7);
+                    Star(top,.27,White,light*1.27);
+                    Lightning(top,foot,19+j,light*(.88+1.71*beat),.61,2, tint: Violet);
+                    if (beat > .04 || (j%3 == 0 && t < 7.62))
+                        Lightning(foot,P(orbit,.16,y+.49*Math.Sin(j+t)),152+j,
+                            light*(.76+1.94*beat),.71,2, tint: Violet);
+                    Glint(foot,.16+.29*beat,Violet,light*(1+beat));
+                    for (int i = 0; i < 4; i++)
+                        Flight(orbit,r*.84,foot.Y-.13*i,-.41,3.78,.19,(t-6.72-.093*j-.16*i)*1.88,Violet,power*1.74,i*.7);
                 }
-                for (int k = 0; k < 5; k++)
-                    Arc(spin+Tau*k/5,1.28,radius*.542,y+.029,.011,Honey,q*write*1.21,1,.084,t*1.671);
+                double thread = Range(7.08,7.62,7.87,8.49,t);
+                Star(new Point(0,y,0),3.24,Violet,thread*.58,.031);
+                Star(new Point(0,y,0),.24,White,thread*.72,1.34);
+                double run = Range(5.4,5.79,6.97,7.63,t);
+                for (int j = 0; j < 2; j++)
+                {
+                    double arc = angle+Pi*j+Tau*Step(5.31,7.39,t);
+                    Arc(arc-.76,.72,.747*r,y,.025,White,1.84*run);
+                    Glint(P(arc,.747*r,y),.18,White,run*.87);
+                }
                 if (flash <= .015) return;
                 for (int j = 0; j < Strikes.Length; j++)
                 {
                     double born = Strikes[j], power = Pulse(born,.089,t)+.27*Pulse(born+.121,.086,t);
                     if (power < .012) continue;
                     int side = j%2 == 1 ? 1 : -1;
+                    double theta = angle+side*Pi/2;
                     Point cloud = Cloud(side*(1.44+Random(j*3)*3.18),4.995+.657*Random(j+4));
-                    Point target = P(side < 0 ? -1.61 : 1.53,radius*.984,y+.19);
+                    Point target = P(theta,r,y);
+                    Point root = right*(side*.16)+new Point(0,y+.29-.46*side,0);
                     Point knee = Cloud(side*(3.54+.86*Random(14+j)),2.015-1.06*Random(17+j));
-                    Lightning(cloud,knee,204+j,power*4.53,.822,2);
-                    Lightning(knee,target,213+j,power*4.44,.61,2);
-                    Glint(target,.524,Ink,power*1.99);
-                    Star(knee,1.56,Mist,power*.61);
-                    Star(target,1.09,Ink,power*.31);
+                    Lightning(cloud,knee,204+j,power*4.53,.822,2, tint: Violet);
+                    Lightning(knee,target,213+j,power*4.44,.61,2, tint: Violet);
+                    Lightning(target,root,264+j,power*2.52,.49,2, tint: Violet);
+                    Glint(target,.524,Violet,power*1.99);
+                    Glint(root,.33,Violet,power*1.55);
+                    Star(knee,1.56,Mist,power*.48);
                 }
             }
+
 
             private Point Cloud(double x, double y)
             {
@@ -636,7 +577,7 @@ namespace FlyingSwordTrail
                     }
             }
 
-            private void Shoot(int n, int stride, double growth, double w, double energy)
+            private void Shoot(int n, int stride, double growth, double w, double energy, int tint)
             {
                 double end = n*growth;
                 Mark prev = At(fork[0],w,energy);
@@ -644,11 +585,11 @@ namespace FlyingSwordTrail
                 {
                     double q = Math.Max(0,1-i/end);
                     Point p = fork[i-stride]+(fork[i]-fork[i-stride])*Math.Min(1,(end-i+stride)/stride);
-                    Join(ref prev,p,w*(.12+.88*Math.Sqrt(q)),Ink,energy*(.14+.86*q),false);
+                    Join(ref prev,p,w*(.12+.88*Math.Sqrt(q)),tint,energy*(.14+.86*q),false);
                 }
             }
 
-            private void Lightning(Point a, Point b, int seed, double strength, double spread, int branches, int edge = 0)
+            private void Lightning(Point a, Point b, int seed, double strength, double spread, int branches, int edge = 0, int tint = Ink)
             {
                 double length = (b-a).Length;
                 if (length < 1e-6 || strength < .024) return;
@@ -683,13 +624,13 @@ namespace FlyingSwordTrail
                     double pressure = .76+.27*Random(key+i*19+5)+.11*Math.Sin(19*u+drift);
                     double w = .009*scale*pressure*(.87+.25*hit);
                     double e = strength*((edge == 0 ? .51 : .89)+1.09*hit)*(.76+.28*pressure);
-                    if (sky || strength > 1.05) Join(ref halo,trunk[i],w*(sky ? 4.4 : 3.6),Ink,e*.17,i == 0);
+                    if (sky || strength > 1.05) Join(ref halo,trunk[i],w*(sky ? 4.4 : 3.6),tint,e*.17,i == 0);
                     if (sky) w *= 1.26;
-                    Join(ref prev,trunk[i],w,Warm,e,i == 0);
+                    Join(ref prev,trunk[i],w,tint == Ink ? Warm : White,e,i == 0);
                     int span = sky ? 4 : 16;
                     if (i%span == 0)
                     {
-                        if (i > 0) Bloom(start,prev,(sky ? 19 : 14)+8*scale,Ink,e*(sky ? .099 : .137));
+                        if (i > 0) Bloom(start,prev,(sky ? 19 : 14)+8*scale,tint,e*(sky ? .099 : .137));
                         start = prev;
                     }
                 }
@@ -713,270 +654,373 @@ namespace FlyingSwordTrail
                     double rough = .19*Math.Sqrt(run*run+reach*reach);
                     int skip = sky || edge != 0 ? 2 : 4;
                     Branch(fork,root,tip,16,skip,rough,id+17,0,0);
-                    Shoot(16,skip,grow,.0078*scale,power);
+                    Shoot(16,skip,grow,.0078*scale,power,tint);
                     if (grow > .5 && (branches == 2 || Random(id+8) < .48))
                     {
                         Point end = fork[8]+dir*(.45*run)-outward*(.29*reach);
                         Branch(fork,fork[8],end,8,skip,.41*rough,id+293,0,0);
-                        Shoot(8,skip,2*grow-1,.0048*scale,.72*power);
+                        Shoot(8,skip,2*grow-1,.0048*scale,.72*power,tint);
                     }
                 }
             }
 
-            private static V SkyPoint(double u, double v)
-            {
-                double k = 1/(1-.152*v);
-                return new V((u+.068*v)*k,3.24+(.62*v-.037*u*u-.052*u)*k);
-            }
+            // Atlas origins in 512 px cells. The last two tiles share the human rim's shape.
+            private static readonly int[] SealX = { 0, 4, 4, 5, 4, 5, 6, 6 };
+            private static readonly int[] SealY = { 0, 0, 2, 2, 3, 3, 0, 2 };
 
-            private double Veil(V p)
+            // A flat mark on a plane in the array. The dragons and the gate tablets turn independently of their lettering.
+            private void Relief(int layer, int tile, Point origin, Point x, Point z, double energy)
             {
-                double a = p.X-.19*(t-6.3);
-                double h = p.Y+.14*Math.Sin(3*a+p.Y)+.055*Math.Sin(8*a-2*p.Y);
-                double gap = Math.Sin(4.8*h+1.7*a)+.64*Math.Cos(7.1*h-2.6*a)+.32*Math.Sin(12*h+4*a);
-                return skyLight*Step(.32,1.35,Math.Abs(p.X))*Step(1.54,2.2,h)
-                    *(.07+.93*Step(-1.13,.38,gap+.48*skyFlash));
-            }
-
-            private void SkyGlyph(int id, double u, double v, double w, double h, int color, double power)
-            {
-                double e = Veil(SkyPoint(u,v))*power;
-                if (e < .012) return;
-                Glyph(id,new Point(u,v,0),new Point(w,0,0),new Point(0,h,0),color,e,
-                    Step(5.67+.023*Math.Abs(u),6.02+.047*Math.Abs(u),t),w > 1 ? .006 : .023,0,0,4,true);
-            }
-
-            private Mark Dab(double u, double v, double pressure, double strength)
-            {
-                V p = SkyPoint(u,v);
-                return new Mark(scene.Plane(p.X,p.Y),-7,.009*pixels*pressure/((1-.152*v)*(1+7/dist)),
-                    Veil(p)*strength*(.72+.28*pressure));
-            }
-
-            private void Scroll(int side, double[] data)
-            {
-                double u = data[2], v = data[3], pressure = data[4];
-                Mark prev = Dab(side*u,v,pressure,data[1]);
-                for (int i = 5; i < data.Length; i += 5)
+                if (energy < .012) return;
+                bool rim = tile == 1 || tile >= 6;
+                int size = tile == 0 ? 2048 : rim ? 1024 : 512;
+                int u = SealX[tile]*512, v = SealY[tile]*512;
+                int n = tile == 0 ? 18 : rim ? 8 : 4;
+                int g = scene.Grid(layer,scene._art.Sancai,n+1,n+1,energy);
+                for (int j = 0; j <= n; j++)
+                for (int i = 0; i <= n; i++)
                 {
-                    double a = data[i], b = data[i+1], x = data[i+2], y = data[i+3], w = data[i+4];
-                    int n = 3+(int)Math.Ceiling(5*Math.Sqrt(Sq(a-u)+Sq(b-v)+Sq(x-a)+Sq(y-b)));
-                    for (int j = 1; j <= n; j++)
-                    {
-                        double f = (double)j/n, g = 1-f;
-                        Mark m = Dab(side*(g*g*u+2*f*g*a+f*f*x),g*g*v+2*f*g*b+f*f*y,Mix(pressure,w,f),data[1]);
-                        Stroke(prev,m,(int)data[0]);
-                        prev = m;
-                    }
-                    u = x; v = y; pressure = w;
+                    double a = i/(double)n, b = j/(double)n;
+                    Point p = origin + x*(2*a-1) + z*(1-2*b);
+                    scene.Node(g++,View(p),(u+size*a)/4096,(v+size*b)/2048,1);
                 }
             }
 
-            private static readonly int[] SkyOrder = { 7,3,4,0,6,2,5,1, 2,6,1,5,3,7,0,4 };
-            private static readonly double[] West = { -3.25,1.85,.038, -2.57,2.28,.025, -2.23,2.19,.042,
-                -1.84,2.36,.024, -1.51,2.15,.019, -.9,2.35,.036 };
-            private static readonly double[] East = { .54,2.12,.02, .98,2.36,.037, 1.49,2.17,.024,
-                1.95,2.51,.032, 2.39,2.23,.022 };
-
-            private void Sky()
+            // A mantle of moving fire on the outside of the register, lit by three converging waves.
+            private void Fire(double altitude, double radius, double breadth, double spin, double power)
             {
-                skyFlash = Clamp(flash*.69);
-                skyLight = skyFlash*(.93+.07*Math.Cos(8*(t-6.24)));
-                SkyGlyph(9,-2.04,.26,1.46,1.38,Warm,.57);
-                SkyGlyph(0,2.03,.32,1.47,1.91,SkyGold,.62);
-                SkyGlyph(5,-4.51,.31,1.94,2.2,SkyGold,.32);
-                SkyGlyph(8,4.47,.22,1.94,1.55,Warm,.35);
-                for (int side = -1; side <= 1; side += 2)
+                if (radius <= .1 || power < .01) return;
+                const int count = 108, rows = 6;
+                int g = scene.Grid(23,scene._art.Rift,count+1,rows+1,power);
+                for (int j = 0; j <= rows; j++)
+                for (int i = 0; i <= count; i++)
                 {
-                    for (int j = 0; j < SealScrolls.Length; j++) Scroll(side,SealScrolls[j]);
-                    int start = side < 0 ? 0 : 8;
-                    for (int i = 0; i < 8; i++)
+                    double q = j/(double)rows, a = Tau*i/count;
+                    double curl = .044*Math.Cos(6*a-5*t)+.029*Math.Sin(12*a+7*t);
+                    double light = Math.Sin(q*Pi)*(.39+.27*Math.Sin(3*a+spin));
+                    double h = altitude + .39*Math.Sin(a*3-2*t)*q;
+                    Point p = P(a+spin+curl*q,radius+breadth*(q-.5+curl),h);
+                    scene.Node(g++,View(p),i/(double)count,q,light);
+                }
+            }
+
+            // A wake runs between the two rows of guards. The tips remain outside the fire.
+            private void Wake(V origin, double axis, double size, double depth, double power, double seed, bool crimson)
+            {
+                if (power < .02) return;
+                V x = D(axis)*size, y = x.Perp*depth;
+                const int cols = 39, rows = 6;
+                int g = scene.Grid(43,crimson ? scene._art.CrimsonWake : scene._art.Rift,cols,rows,power);
+                for (int j = 0; j < rows; j++)
+                for (int k = 0; k < cols; k++)
+                {
+                    double u = k/(cols-1.0), v = j/(rows-1.0);
+                    double a = (u-.5)*3.89 + .11*Math.Cos(4*u+c*3+seed);
+                    double r = 1 + (v-.5)*(.94-.41*u) + .12*Math.Sin(a*4-c*6+seed);
+                    V p = origin + (x*Math.Cos(a) + y*Math.Sin(a))*r;
+                    scene.Node(g++,p,u,v,Math.Sin(Pi*u)*Math.Sin(Pi*v));
+                }
+            }
+
+            // Swords around the three seals describe a vault, a ridge and twin spirals.
+            private void Escort(int kind, V knot, double radius, double age, double fly, double power, double charge)
+            {
+                int tint = Currents[kind];
+                double beat = c-29.31-.61*kind;
+                double peak = Pulse(.01,.17,beat);
+                double tilt = kind == 0 ? -.16 : kind == 1 ? -.35 : .33;
+                double phase = age*1.52+kind*2.11;
+                tilt += .17*Math.Sin(phase)+.53*(1-Step(.23,1.31,age));
+                double reach = radius*(1+.12*peak+.085*Math.Cos(phase));
+                double turn = tilt+(kind == 0 ? -Pi/2 : kind == 1 ? Pi/2 : .03);
+                Wake(knot,turn,reach*1.49,1.26,power*(.90+.27*peak),kind,kind == 2);
+                Wake(knot,turn+Pi,reach*1.29,1.49,power*.61,kind+3,kind == 2);
+                V target = scene.At(blade.At(.68+.24*kind,0,.061));
+                target.Y = Math.Min(875,Math.Max(192,target.Y));
+                int n = kind == 2 ? 10 : 9;
+                for (int j = 0; j < n; j++)
+                {
+                    double f = (j+.5)/n;
+                    double born = Step(.04+.29*f,.68+.44*f,age);
+                    if (born <= 0) continue;
+                    double x = 2*f-1, w = Math.Abs(x);
+                    double z = Math.Cos(x*5+phase*1.42);
+                    V axis = D(tilt);
+                    double len = 1.92-.81*w+.18*z;
+                    V dir = (axis.Perp*(-.88)+axis*x*.91).Unit;
+                    V spot = axis*x*1.72 + axis.Perp*(.24*z+.77*w*w-.64);
+                    if (kind == 1)
                     {
-                        double u = .86+.674*i;
-                        SkyGlyph(SkyOrder[start+i],side*u,-2.47+.16*Math.Cos(u*1.38),.47,.57,Warm,.45+.29*Random(i+14*side+50));
+                        dir = (axis.Perp*.98+axis*x*.14).Unit;
+                        len *= .91;
+                        spot = axis*x*1.72 + axis.Perp*(.37*z+.32-.46*w*w);
                     }
-                    SkyGlyph(SkyOrder[start+2],side*.69,1.84,.39,.49,Mist,.56);
-                    SkyGlyph(SkyOrder[start+6],side*1.05,-.97,.37,.43,SkyGold,.6);
-                    double[] nodes = side < 0 ? West : East;
-                    Mark prev = new Mark();
-                    for (int j = 0; j < nodes.Length; j += 3)
+                    if (kind == 2)
                     {
-                        V p = SkyPoint(nodes[j],nodes[j+1]);
-                        double e = Veil(p), scale = pixels/(1+7/dist), r = nodes[j+2]*scale*1.8;
-                        Mark m = new Mark(scene.Plane(p.X,p.Y),-7,.0036*scale,.37*e);
-                        if (j > 0) Stroke(prev,m,Mist);
-                        Spot(m,r,r,Warm,e*1.7);
-                        prev = m;
+                        double side = j%2 == 0 ? 1 : -1;
+                        double row = (j/2)/4.0;
+                        axis = D(.31*Math.Sin(phase));
+                        spot = axis*(.25-1.31*row)+axis.Perp*(side*(2.47-1.76*row+.036*z));
+                        dir = (axis.Perp*(-side*(.38-.34*row+.026*z))-axis).Unit;
+                        len = 1.22+.64*row+.09*z;
+                    }
+                    double size = len*reach*(.73+.31*born);
+                    // The ranks rise in a wave. The discharge travels from the outermost tips.
+                    double lift = charge < -.4 || charge > .65 ? 0 :
+                        Pulse(.1-.16*w,.21,charge)*Range(-.4,-.12,.34,.65,charge);
+                    double leap = Pulse(.071-.14*w,.13,beat)+.57*lift;
+                    V tip = knot+spot*reach+dir*(size*(1.07-1.12*(1-born)+.41*leap));
+                    V tail = tip-dir*size;
+                    double snap = Step(.17*f,.72+.25*f,fly);
+                    V aim = (target-knot).Unit;
+                    V arc = aim.Perp*(x*radius*2.5*Math.Sin(snap*Pi));
+                    tip = Mix(tip,target,snap)+arc;
+                    tail = Mix(tail,target-aim*size*.71,snap*snap)+arc*.92;
+                    double energy = power*born*(1-Step(.65,1,snap))*(.85+.15*z);
+                    if (energy < .015) continue;
+                    V delta = tip-tail;
+                    V edge = delta.Perp*.032;
+                    double hot = Pulse(.11+.15*z,.191,beat)+1-born+snap+.78*lift;
+                    double angle = Math.Atan2(delta.Y,delta.X);
+                    int layer = 44;
+                    scene.Glow(layer,(tip+tail)*.5,size,tint,energy*(.86+.61*hot),size*.19,angle);
+                    scene.Sword(layer,tip,delta,delta.Length,.17,energy);
+                    scene.Line(layer,tip,tail+delta*.72+edge,1.32,tint,energy*(1.18+hot));
+                    scene.Line(layer,tail+delta*.72+edge,tail+delta*.30+edge,1.19,Warm,energy*(.91+.81*hot));
+                    scene.Glow(layer,tip,20+21*hot,tint,energy*(.96+hot));
+                    scene.Glow(layer,tail+delta*.55,size*.78,tint,energy*(.43+.75*hot),size*.107,angle);
+                    scene.Glow(layer,tip,size*.33,Bright,energy*hot,3.4);
+                    double fire = Range(-.12,.082,.27,.49,beat+.13*w)*energy;
+                    if (fire > .012)
+                    {
+                        V root = Mix(tip,knot,Step(-.11,.16,beat+.13*w));
+                        V end = Mix(root,target,Step(.08,.37,beat+.13*w));
+                        V elbow = (root+end)*.5+aim.Perp*(x*radius*.91);
+                        scene.Line(45,root,elbow,1.75,tint,fire*1.49);
+                        scene.Line(45,elbow,end,1.4,Warm,fire*1.57);
+                        scene.Glow(45,end,46,tint,fire*1.16);
                     }
                 }
             }
 
-            private void Wheel()
+
+            // Send the last three strokes to progressively lower points on the bevel.
+            private void Relay(int i, V knot, double u)
             {
-                if (t < 7.35) return;
-                double close = Step(10.78,12.19,t);
-                double hilt = 1.16;
-                double spin = .277+.835*Math.Min(t-7.46,2.60)-.835/1.48*Sq(Math.Max(0,Math.Min(.74,t-9.32)))-1.085*close;
-                double launch = Range(7.359,7.885,8.25,8.92,t);
-                double radius = hilt*Step(7.54,8.632,t)*(1-close), y = 1.72*(1-close);
-                double trace = Range(7.55,8.4,10.944,11.961,t), freeze = Pulse(10.676,.126,t);
-                if (launch > 0)
+                if (u <= 0 || u >= 1) return;
+                int tint = Currents[i];
+                double heat = Range(0,.19,.66,1,u);
+                double h = (1.20-.42*i)*(1-Step(.55,1.09,u));
+                V edge = scene.At(blade.At(h,scene.Outline(h,i == 2),0));
+                double lead = Step(0,.65,u);
+                V head = Mix(knot,edge,lead);
+                V bow = (edge-knot).Perp.Unit * ((i == 0 ? -1 : 1)*112*Math.Sin(Pi*lead));
+                head += bow;
+                V tail = Mix(knot,edge,Step(.47,1,u));
+                scene.Bolt(45,tail,head,106,5.2,838+i,c*2.56,1.88*heat,tint);
+                scene.Line(45,tail,head,31,tint,.27*heat);
+                scene.Glow(45,knot,233,tint,.67*heat);
+                scene.Glow(45,head,140,tint,heat);
+                scene.Glow(45,head,43,Pale,1.6*heat);
+                scene.Glow(45,head,241,tint,.61*heat,29,Math.Atan2(head.Y-tail.Y,head.X-tail.X));
+            }
+
+            private void Trinity()
+            {
+                if (c < 27.26 || c > 32.74) return;
+                double rise = Step(27.76,28.59,c), open = Step(28.19,29.26,c);
+                double pressure = Step(29.53,31,c);
+                double pulse = Pulse(28.60,.148,c);
+                // The dragon sinks into shadow during the relay. All three ranks return for the final charge.
+                double relay = Range(27.82,28.55,30.68,30.97,c);
+                double take = Step(31.33,32.74,c), turn = Step(31.05,32.39,c);
+                double bearing = .32+1.07*Step(27.17,28.63,c)+1.41*Step(28.01,31.22,c)+.79*turn;
+                double spin = bearing-.70+1.02*open+.47*pressure;
+                // Carry the dragon and its inner rings through the three staggered discharges.
+                spin += .174*Range(30.81,31.12,31.12,31.59,c);
+                double y = 2.31+2.7*(1-rise)-.44*pulse-.52*pressure;
+                double size = (.28+.48*rise+.24*open)*(1-take);
+                double r = (5.92+.57*pressure+.29*pulse)*size;
+
+                // The outer seals summon the three currents before the dragon is visible.
+                for (int i = 0; i < 3; i++)
                 {
-                    for (int k = 0; k < 3; k++)
+                    double age = c-27.26-.31*i, born = Step(0,.59,age);
+                    double fly = Step(31.01+.26*i,31.71+.32*i,c);
+                    if (born <= 0 || fly >= 1) continue;
+                    double flashAt = 29.31+.61*i;
+                    double strike = Pulse(flashAt,.19,c);
+                    double advance = Range(-.34,-.10,.13,.46,c-flashAt);
+                    double lit = Math.Max(advance,Range(.0,.29,.54,.86,age));
+                    double wait = relay*(1-lit);
+                    double settle = Step(.11,1.47,age);
+                    double lift = (i == 0 ? 1 : i == 1 ? -1 : 0);
+                    double hand = i == 2 ? 1 : -1;
+                    double lateral = hand*((i == 0 ? 7.01 : i == 1 ? 6.21 : 7.24) + 3.3*(1-born) - .39*pressure);
+                    double v = lift*(1.63+1.04*settle+.09*strike) + .33*Math.Sin(age*2.2+i);
+                    if (i == 1) v += .98*pressure;
+                    double a = Math.Atan2(v/.55,lateral);
+                    double orbit = Math.Sqrt(lateral*lateral+v*v);
+                    double ground = aim;
+                    Point p = new Point(0,ground,0) + right*lateral + vertical*v + eye*(.59+1.4*Math.Cos(1.93*age)-1.06*pressure);
+                    double extent = (1.16+.11*pressure+.24*Pulse(.53,.16,age))*born*(1-.55*fly);
+                    extent *= 1-.13*wait+.091*advance;
+                    double roll = (.50*c+1.76*born+.68*i+1.2*fly)*(i == 1 ? -1 : 1);
+                    Point h = (right+eye*(hand*(.25+.14*Math.Sin(age*2))))*extent;
+                    Point normal = (vertical+eye*(.25*lift))*extent;
+                    Point side = h*Math.Cos(roll)-normal*Math.Sin(roll);
+                    Point up = h*Math.Sin(roll)+normal*Math.Cos(roll);
+                    int layer = 46;
+                    double e = born*Step(1,.60,fly)*(1-.57*wait);
+                    double spark = Pulse(.43,.092,age)+Pulse(28.51,.15,c)+Pulse(29.31+.61*i,.21,c);
+                    double flow = e*(.66+.41*pressure+spark);
+                    V knot = View(p);
+                    int tint = Currents[i];
+                    scene.Glow(29,knot,extent*pixels*2.17,tint,flow*.42);
+                    if (e > .01)
                     {
-                        double g = Step(7.4+k*.177,8.97+k*.177,t);
-                        Arc(.51+k,Tau-.06,5.96*g,.18+.023*k,.009,Ink,1.87*(1-g)*launch,1,.018);
-                    }
-                    Glint(new Point(0,.157,.031),.416,Warm,launch);
-                }
-                if (t < 12.19)
-                {
-                    double wave = Range(8.12,9.58,10.995,11.83,t);
-                    for (int j = 0; j < 8; j++)
-                    {
-                        double a = spin*.52+j*Pi/4, f = Step(7.47+.049*j,8.384+.049*j,t);
-                        double e = trace*(.9+.223*Math.Sin(t*6+j)), size = .154*(1-close);
-                        Glyph(j,P(a,radius*.895,y+.04),P(a+Pi/2,size,0),P(a,-size,0),Warm,e*1.61,f,.048);
-                        for (int d = -1; d <= 1 && e > .018; d += 2)
+                        Mark prev = new Mark();
+                        for (int l = 0; l < 3; l++)
                         {
-                            Mark inner = new Mark(), outer = new Mark();
-                            for (int k = 0; k <= 6; k++)
+                            double angle = roll+l*Tau/3;
+                            for (int j = 0; j <= 17; j++)
                             {
-                                double v = f*k/6, sn = Math.Sin(Pi*v);
-                                Point p = P(a+d*.372*Math.Sin(Pi*v*.75),radius*(.23+.455*v),y+.14*Math.Sin(Pi*v*1.5));
-                                Join(ref inner,p,.016*sn,Honey,e*1.16,k == 0);
-                                p = P(a+d*(.086+.354*v),radius*.78*(1+.156*v),y+.029*Math.Cos(3*v));
-                                Join(ref outer,p,.008*sn,Warm,e,k == 0);
+                                double f = j/17.0;
+                                double r0 = 1.22-.23*f+.063*Math.Sin(c*5+l+f*7);
+                                double az = angle+1.98*f;
+                                Point q = p+(h*Math.Cos(az)+normal*Math.Sin(az))*r0;
+                                Join(ref prev,q,.023*f,tint,flow*f,j == 0);
+                                if (j == 17) Star(q,.11,Warm,flow);
                             }
                         }
-                        Arc(a,Pi/4,radius*1.045,y,.011,Ink,e*1.47,f);
-                        Arc(a-.515,.72,radius*.732,y,.008,Warm,e,f);
                     }
-                    // Each of the eight sectors opens from a single blade to three, then five.
-                    for (int tier = 0; tier < 3; tier++)
-                    for (int group = 0; group < 8; group++)
-                    for (int slot = -tier; slot <= tier; slot++)
-                        BladeMark(tier,group,slot,spin,wave,freeze);
-                    double q = Range(8.49,9.64,10.76,11.36,t);
-                    for (int j = 0; j < 8 && q > 0; j++)
+                    // The three smaller seals discharge in succession. The last strokes outrun their sources.
+                    if (fly > 0)
                     {
-                        double a = spin+(j+.5)*Pi/4;
-                        double r = 3.52*(1-close);
-                        double e = q*(.83+.34*freeze);
-                        Glyph(j,P(a,r*1.25,y+.77),P(a+Pi/2,.23,0),P(a,-.32,0),Warm,e,q,.035);
-                        for (int d = -1; d <= 1; d += 2)
+                        V home = scene.BrandPoint(blade,3*i+2);
+                        home.Y = Math.Min(876, Math.Max(202,home.Y));
+                        V ray = Mix(knot,home,Step(.025,.771,fly));
+                        double flame = Range(0,.23,.64,1,fly);
+                        V d = ray-knot;
+                        double reach = Math.Max(80,d.Length);
+                        scene.Glow(39,ray,272,Warm,flame*.53);
+                        scene.Glow(39,(knot+ray)*.5,reach*.88,tint,flame*.84,78,Math.Atan2(d.Y,d.X));
+                        scene.Bolt(45,knot,ray,reach*.25,6.8,620+i,c,flame*2.04,tint);
+                        for (int j = 0; j < 5; j++)
                         {
-                            Mark prev = new Mark(), hook = new Mark();
-                            for (int k = 0; k <= 16; k++)
-                            {
-                                double u = k/16.0, sn = Math.Sin(Pi*u);
-                                Point p = P(a+d*(.067*sn+.386*u*u),r*(1.45-.48*u+.046*Math.Sin(7*u)),y+.79+.09*sn);
-                                Join(ref prev,p,.016*sn,Cyan,e*.83,k == 0);
-                                double b = 7.4*u, v = 1-.75*u;
-                                Point bud = P(a+d*(.055-.054*v*Math.Cos(b)),r*(1.41-.24*u+.054*v*Math.Sin(b)),y+.78);
-                                Join(ref hook,bud,.012*sn,Honey,e*.79,k == 0);
-                            }
+                            double q = Frac(2.37*fly+.2*j);
+                            V trail = d.Perp.Unit*((j-2)*48*Math.Sin(Pi*q));
+                            V current = knot+d*q+trail;
+                            V tail = current-d*(.12+.12*q);
+                            scene.Line(43,current,tail,2.6,Warm,flame*1.71);
+                            scene.Glow(43,current,39,tint,flame*1.21);
                         }
                     }
-                }
-                if (t < 10.62) return;
-                Point tip = new Point(0,.022,.011);
-                double blaze = Pulse(12.145,.094,t);
-                double late = t+3.55;
-                late -= .174*Step(18.51,18.837,late);
-                double reson = Step(11.24,12.12,t)*(.916+.073*Math.Sin(8.6*t))*(1-.89*Step(18.36,18.88,late));
-                Star(tip,1.094,Ink,.885*blaze);
-                Star(tip,5.163,Ink,.962*blaze,.0047);
-                Star(tip,.0075,Warm,3.8*blaze,1.487);
-                Glint(tip,.33+.564*blaze,Warm,reson*3.06);
-                Star(tip,.068+.111*blaze,Warm,reson*(11+9*Step(12,12.52,t)));
-            }
-
-            private static Point Grip(double a, double r, double reach, double y, double born, double k)
-            {
-                double turn = Step(0,.49,k), dive = Step(.29,1,k);
-                double lift = .24*reach*Math.Sin(Pi*turn);
-                return P(a-.73*dive,(r+reach*turn)*(.62+.38*born)*(1-dive),
-                    (y+1.12*turn+.26*(1-born)-lift)*(1-dive));
-            }
-
-            // Open in three counter-rotating ranks. The eight outer points hold until the inside clears.
-            private void BladeMark(int tier, int group, int slot, double spin, double wave, double freeze)
-            {
-                int band = Math.Abs(slot);
-                bool lead = tier == 2 && slot == 0;
-                double when = 7.78+.37*tier+.047*group+.114*band+(slot < 0 ? .066 : 0);
-                int order = tier == 0 ? group : tier == 1 ? 8+8*(slot+1)+group :
-                    lead ? 64+group : 32+16*(2-band)+2*group+(slot < 0 ? 1 : 0);
-                double born = Step(when,when+.69,t);
-                double ret = 10.76+.007*order+(lead ? .026*group : 0);
-                double k = Clamp((t-ret)/(.54+.053*tier+(lead ? .075 : 0)));
-                if (born <= 0 || k >= 1) return;
-                double turn = Step(0,.49,k), dive = Step(.29,1,k);
-                double a = group*Pi/4+spin+slot*(tier == 1 ? .211 : .134);
-                if (tier == 1) a += .393+1.48*(2.139-spin);
-                a -= .27*(1-born);
-                double heading = a-.73*dive;
-                double r = 1.16+1.19*tier+.045*band;
-                double len = tier == 0 ? 1.05 : tier == 1 ? 1.22-.19*band : 1.71-.386*band;
-                double y = 1.72+.41*tier+.062*Math.Sin(3*t+group*Pi/4+tier);
-                double reach = len*born;
-                // Turn through an upright pose before diving point first. Keep the hilt outside the tip.
-                double lift = Math.Sin(Pi*turn)*reach*.67;
-                double height = (y+.64*turn+.26*(1-born))*(1-dive);
-                Point grip = Grip(a,r,reach,y,born,k);
-                double enter = Step(.31,.89,k);
-                Point tip = P(heading+.085*Math.Sin(Pi*turn),(r+reach*(1-turn))*(.62+.38*born)*(1-enter),
-                    (height+lift+(.095+.18*(1-born))*reach*(1-turn))*(1-enter));
-                Point delta = tip-grip;
-                double size = (lead ? 1.29 : .87+.09*tier-.09*band)*born*(1-.74*dive);
-                Point axis = P(heading+Pi/2,size,0);
-                double chase = Sq(.5+.5*Math.Cos(6.1*(t-9.24)-group*Pi/2-.76*slot-1.2*tier));
-                double power = born*(1+.36*freeze+.48*turn)*(1-.77*dive)*Step(1,.79,k)
-                    * (lead ? 1.35 : .92-.105*band)*(1+wave*(.55*chase-.24));
-                int edge = tier == 1 ? Mint : Honey;
-                int glow = tier == 1 ? Cyan : Ink;
-                Point guard = grip+delta*.218;
-                Mark prev = At(grip,.015,power);
-                Join(ref prev,guard,.019,Warm,power,false);
-                Join(ref prev,grip+delta*.71,.012,edge,power*.82,false);
-                Join(ref prev,tip,.002,edge,power*.53,false);
-                for (int d = -1; d <= 1; d += 2)
-                {
-                    Point side = axis*d;
-                    prev = At(guard+side*.036,.006,power);
-                    Join(ref prev,grip+delta*.33+side*.074,.016,edge,power,false);
-                    Join(ref prev,grip+delta*.74+side*.043,.009,edge,power*.82,false);
-                    Join(ref prev,tip,.001,edge,power*.48,false);
-                    prev = At(grip+delta*.24+side*.164,.003,power);
-                    Join(ref prev,grip+delta*.18+side*.117,.012,Warm,power,false);
-                    Join(ref prev,grip+delta*.228+side*.068,.018,Warm,power,false);
-                    Join(ref prev,guard,.021,Warm,power,false);
-                    if (slot == 0)
+                    double chargeTime = (c-30.852-.064*i)/.165;
+                    Escort(i,knot,extent*Scale(p),age,fly,e*(1-.33*wait),chargeTime);
+                    if (advance > 0)
                     {
-                        prev = At(grip+delta*.27,.011,power);
-                        Join(ref prev,grip+delta*.36+side*.034,.012,Warm,power,false);
-                        Join(ref prev,grip+delta*.49,.004,Warm,power,false);
+                        double width = extent*Scale(p);
+                        scene.Glow(44,knot,width*2.37,tint,.45*advance);
+                        scene.Glow(45,knot,width*2.23,Warm,.72*advance,width*.084,-.12);
+                    }
+                    Relief(layer,i == 2 ? 1 : 6+i,p,side,up,e*(1-Step(.14,.58,fly)));
+                    Relief(layer,2+i,p,h*.49,normal*.49,e*(1-Step(.14,.58,fly)));
+                    Star(p,.46*extent,tint,e*(.41+.49*pulse));
+                    Glint(p,.21,tint,e*Pulse(.42,.11,age)*1.86);
+                    double ignite = c-29.31-.61*i;
+                    if (i < 2 && ignite > 0 && ignite < .69)
+                    {
+                        V start = View(p);
+                        V hit = scene.At(blade.At(.81+.20*i,0,.078));
+                        double u = Step(.0,.159,ignite);
+                        V lead = Mix(start,hit,u);
+                        double bite = Step(.66,.18,ignite)*(.70+.28*Math.Cos(ignite*36));
+                        scene.Bolt(45,start,lead,157,4.5,851+i,c,bite*1.9,Warm);
+                        scene.Glow(45,lead,201,Warm,1.49*bite);
+                        scene.Glow(45,lead,411,tint,.77*bite,25);
+                    }
+                    if (c > 30.48 && c < 30.93)
+                    {
+                        double gather = Range(30.48,30.69,30.76,30.93,c);
+                        V focus = scene.FocusOnBlade(c,blade);
+                        V head = Mix(knot,focus,Step(30.48+.031*i,30.685,c));
+                        scene.Forked(45,knot,head,161,4.81,918+i,c,gather*(1.12+.25*i),tint);
+                        scene.Glow(45,head,177,tint,gather*.38);
+                    }
+                    Relay(i,knot,chargeTime);
+                    double toward = Math.Atan2(eye.X,eye.Z)+Pi/2-a;
+                    Point meet = P(toward,4.18*size,y);
+                    Lightning(p,meet,341+i,((.79+.36*pressure)+2.15*spark+fly)*e,.69,2,tint: tint);
+                    for (int j = 0; j < 3; j++)
+                    {
+                        double w = c*1.26+i*1.37+.21*j;
+                        double u = Frac(w);
+                        Point charge = p+(meet-p)*u+vertical*(.46*Math.Sin(Pi*u)*Math.Cos(2*i+.4*j));
+                        Point end = charge+(meet-p)*(.04+.09*u);
+                        double streak = flow*Math.Sin(Pi*u);
+                        Bloom(At(charge,0,0),At(end,0,0),.069*pixels,tint,.66*streak);
+                        Star(end,.052,Bright,streak);
+                    }
+                    Bloom(At(p,0,0),At(meet,0,0),.36*pixels,tint,e*(.21+.78*spark));
+                    for (int j = 0; j < 4; j++)
+                        Flight(toward,orbit,ground,.16,y,r*.82,(age-.24-.095*j)*1.87,Warm,e*2.1,j);
+                }
+
+                double cast = rise*(1-take)*(1-.34*relay);
+                if (cast > 0)
+                {
+                    Point heart = new Point(0,y,0);
+                    Fire(y,r*1.07,r*.93,-spin*.54,cast*(.88+.12*pressure));
+                    Fire(y-.07,r*1.30,r*.84,spin*.42,cast*(.25+.43*pressure));
+                    Relief(24,0,heart,P(spin+Pi/2,r*.77,0),P(spin,r*.77,0),cast);
+                    Inscription(10,y+.07,r*.77,r*.073,-spin*.51,cast*.88,rise);
+                    Inscription(9,y,r*1.03,r*.114,spin,cast,open);
+                    Inscription(3,y-.05,r*1.171,r*.154,-spin*.77,cast*.94,Step(28.58,29.54,c));
+                    Shafts(r*.98,y,2.01+.56*pressure,spin,cast*.83,Honey);
+                    for (int i = 0; i < 3; i++)
+                    {
+                        double a = spin+Tau*i/3;
+                        Point knot = P(a,r*.62,y);
+                        double wave = .36+Pulse(28.61+.34*i,.19,c)+1.23*Pulse(30.11+.38*i,.31,c);
+                        Glint(knot,.152,Ink,wave*cast);
+                        Lightning(knot,P(a+.71,.31,y-.18),361+i,1.28*cast*wave,.51,1);
+                        Arc(a,1.83,r*.752,y,.033,Honey,cast*wave,rise,.15,c*3);
                     }
                 }
-                Star(grip,.039,Warm,power);
-                Bloom(At(guard,0,0),At(tip,0,0),size*pixels*.31+3,glow,power*.51);
-                if (wave > .001 && k < .49)
+                Gather(-spin*.35+1.7,y);
+            }
+
+            // The woven border unravels into strands of light as each joint takes the charge.
+            private void Gather(double angle, double y)
+            {
+                if (c < 31) return;
+                for (int j = 0; j < 24; j++)
                 {
-                    double u = Frac(1.17*t-.18*group-.064*slot-.25*tier);
-                    Star(guard+(tip-guard)*u,.076,Bright,power*wave*chase*Math.Sin(Pi*u)*Step(.49,.11,k));
-                }
-                if (lead) Glint(tip,.139,Warm,power*.52);
-                if (k <= .17) return;
-                double rushing = Range(.17,.48,.76,1,k);
-                Star(tip,.083,Warm,1.35*power*rushing);
-                for (int i = 0; i <= 10; i++)
-                {
-                    double u = i*.1;
-                    Point tail = Grip(a,r,reach,y,born,k-.34*u*turn);
-                    Join(ref prev,tail,.024*(1-u),glow,power*rushing*(1-u),i == 0);
+                    int k = (7*j)%10;
+                    double u = 1-(Arrival(k)-c)/(.45+.032*k+.050*Seq(j,2));
+                    if (u <= 0 || u >= 1) continue;
+                    double a = angle+(j+.5)*Tau/24;
+                    Point origin = P(a,5.81,y+.055);
+                    V p = View(origin);
+                    double strength = Range(0,.16,.88,1,u);
+                    V q = scene.DrawIn(blade,k,p,u);
+                    int tint = j % 3 == 0 ? Mint : Bright;
+                    scene.Glow(41,q,38,tint,1.38*strength);
+                    scene.Glow(41,q,14,White,1.30*strength);
+                    V prev = q;
+                    for (int i = 1; i <= 9; i++)
+                    {
+                        V next = scene.DrawIn(blade,k,p,u-.031*i);
+                        double e = strength*Step(0,.25,u)*(1-i*.09);
+                        scene.Line(40,prev,next,2.1,tint,1.39*e);
+                        scene.Line(40,prev,next,16,Ink,.36*e);
+                        prev = next;
+                    }
+                    scene.Glow(41,q,119,Ink,.60*strength);
                 }
             }
+
         }
     }
 }
