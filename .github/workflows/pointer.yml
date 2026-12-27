@@ -1,0 +1,40 @@
+name: v1.0.8 returning sword pointer checks
+on:
+  push:
+    branches: [ci/pointer-108]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pointer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: win
+          path: exe
+          github-token: ${{ github.token }}
+          run-id: 52132806441
+      - name: Test both immediate and continuous cursor tracking in the release executable
+        shell: powershell
+        run: |
+          $hash = (Get-FileHash exe\FlyingSword.exe -Algorithm SHA256).Hash
+          Write-Host "Release SHA256 $hash"
+          if ($hash -ne '21be676e339d687784b9dd93ae807dd0b1c766b06f820b6a4fe2fce73386bd72') { throw 'Unexpected binary' }
+          $fw = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319"
+          $failed = 0
+          foreach ($probe in 'Timing', 'Follow') {
+            & "$fw\csc.exe" /nologo /target:exe /optimize+ "/out:exe\$probe.exe" /win32manifest:src\app.manifest "/reference:$fw\WPF\PresentationCore.dll" "/reference:$fw\WPF\PresentationFramework.dll" "/reference:$fw\WPF\WindowsBase.dll" /reference:System.Xaml.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:exe\FlyingSword.exe "wt\$probe.cs"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            & ".\exe\$probe.exe" "$PWD" 46
+            if ($LASTEXITCODE) { $failed++ }
+          }
+          exit $failed
