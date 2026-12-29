@@ -284,6 +284,9 @@ namespace FlyingSwordTrail
 
         // ------------------------------------------------------------------ backgrounds
 
+        // A taller frame includes more of the unlit horizon. Keep the cloud relief visible during the descent.
+        private double StormFloor { get { return .20 + .32 * Step(540, 675, _halfHeight); } }
+
         // The far mountains: two strips side by side, mirrored beyond them. height is that of the strip in design pixels, fire is gold light from above.
         private void Peaks(int layer, double height, double light, double pan = 0, double fire = 0)
         {
@@ -295,6 +298,16 @@ namespace FlyingSwordTrail
                 double u = (n & 1) == 0 ? 0 : 1;
                 Quad(layer, _art.Horizon, new V(x0 + n * w, h.Y - height * .30), new V(x0 + (n + 1) * w, h.Y - height * .30),
                     new V(x0 + (n + 1) * w, h.Y + height * .70), new V(x0 + n * w, h.Y + height * .70), 1, light, u, 0, 1 - u, 1);
+                // Taller displays expose the bottom of the strip. Continue its last texels into the lake mist.
+                double y = h.Y + height * .70;
+                if (_halfHeight > 540 && y < Bottom)
+                {
+                    int g = Grid(layer, _art.Horizon, 2, 3);
+                    for (int j = 0; j < 3; j++)
+                    for (int i = 0; i < 2; i++)
+                        Node(g + j * 2 + i, new V(x0 + (n + i) * w, Mix(y - 1, Bottom + 9, j * .5)),
+                            i == 0 ? u : 1 - u, .997 - .012 * j, light * (1 - .42 * j));
+                }
                 if (fire > .01) Quad(layer, _art.HorizonGold, new V(x0 + n * w, h.Y - height * .30), new V(x0 + (n + 1) * w, h.Y - height * .30),
                     new V(x0 + (n + 1) * w, h.Y + height * .70), new V(x0 + n * w, h.Y + height * .70), 1, Clamp(fire), u, 0, 1 - u, 1);
             }
