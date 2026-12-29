@@ -75,6 +75,12 @@ namespace FlyingSwordTrail
                 aim = 5.47-.04*gate-3.29*wheel;
                 pixels = 139-31*gate-27*wheel+6*Step(29.54,31,c);
                 pixels += 4*cloud - 2*shore;
+                // The distant wheel follows the dolly with less parallax than the sword.
+                if (c > 30.76)
+                {
+                    double retreat = Clamp(Math.Log(748 / (scene.Px(blade.Tip) * blade.W)) / Math.Log(748.0 / 65));
+                    pixels *= 1 - .44 * retreat * Step(30.76, 30.94, c);
+                }
                 pixels *= 1-.16*Step(590,1300,scene._halfHeight);
                 V tip = scene.At(sword.Tip), axis = scene.At(sword.At(1.45,0,0));
                 double tilt = .047*Math.Sin(1.44*c)*(1-gate) - .018*wheel;
@@ -295,7 +301,9 @@ namespace FlyingSwordTrail
                     Point c = origin+ray*outer, d = origin+ray*inner;
                     V vc = View(c), vd = View(d);
                     double u = (i-1)/(double)count;
-                    double wet = write < 1 ? Step(Frac(u*4)*.89,Frac(u*4)*.89+.11,write) : 1;
+                    double wet = write < 1 ? Step(Frac(u*4)*.69,Frac(u*4)*.69+.31,write) : 1;
+                    if (row == 3 || row == 9 || row == 10)
+                        wet = Step(0,.85,write) * (.76 + .24 * Math.Cos(u * Tau * 4 - 6 * write));
                     if (wet > .009)
                     {
                         int layer = Facing(a+c) > 0 ? 41 : 24;
@@ -363,13 +371,13 @@ namespace FlyingSwordTrail
                 double bloom = Step(.055,1.05,t), open = Step(.24,1.83,t);
                 double split = Step(1.81,3.16,t), close = Step(31,31.64,c);
                 double gate = Step(23.41,24.78,c), wheel = Step(27.26,28.97,c);
-                double ink = bloom*(1-close)*(1-.44*gate+.10*wheel);
+                double ink = bloom*(1-close)*(1-.78*Step(22.51,23.47,c))*(1-.77*gate);
                 double h = 6.91-2.29*split-.09*close+1.49*gate-1.17*wheel;
                 double size = (.28+1.15*bloom)*(1-.77*close);
                 double angle = .07+.96*t+1.74*close;
                 double breath = Range(.055,.37,.44,1.54,t)+Pulse(3.64,.22,t);
                 Glint(new Point(0,h,.12),.47,Cyan,breath);
-                SealEye(-1,new Point(0,h,0),P(angle+Pi/2,size,0),P(angle,size,0),ink*.92);
+                SealEye(-1,new Point(0,h,0),P(angle+Pi/2,size,0),P(angle,size,0),ink*.92*Step(23.53,22.4,c));
 
                 double radius = (.34+.66*open)*(1-.81*close)*(1-.27*gate);
                 double a = .21+.39*t+.51*open+1.73*close;
@@ -439,7 +447,7 @@ namespace FlyingSwordTrail
                 if (t <= 3.74 || c >= 32.25) return;
                 double open = Step(3.76,5.18,t);
                 double lockIn = Step(5.47,5.84,t);
-                double retreat = Step(31.12,32.25,c), down = Step(31.12,32.12,c);
+                double retreat = Step(26.86,28.79,c), down = Step(31.12,32.12,c);
                 double wheel = Step(27.42,29.45,c);
                 double align = .54+Pi/8+.47*Step(6.97,8.16,t)+.55*wheel;
                 double angle = align-.89*(1-Step(3.76,4.79,t))+.39*retreat;
@@ -839,7 +847,7 @@ namespace FlyingSwordTrail
                 // Carry the dragon and its inner rings through the three staggered discharges.
                 spin += .174*Range(30.81,31.12,31.12,31.59,c);
                 double y = 2.31+2.7*(1-rise)-.44*pulse-.52*pressure;
-                double size = (.28+.48*rise+.24*open)*(1-take);
+                double size = (.28+.48*rise+.24*open)*(1-.38*take);
                 double r = (5.92+.57*pressure+.29*pulse)*size;
 
                 // The outer seals summon the three currents before the dragon is visible.
@@ -852,7 +860,7 @@ namespace FlyingSwordTrail
                     double strike = Pulse(flashAt,.19,c);
                     double advance = Range(-.34,-.10,.13,.46,c-flashAt);
                     double lit = Math.Max(advance,Range(.0,.29,.54,.86,age));
-                    double wait = relay*(1-lit);
+                    double wait = 1-lit;
                     double settle = Step(.11,1.47,age);
                     double lift = (i == 0 ? 1 : i == 1 ? -1 : 0);
                     double hand = i == 2 ? 1 : -1;
@@ -871,7 +879,7 @@ namespace FlyingSwordTrail
                     Point side = h*Math.Cos(roll)-normal*Math.Sin(roll);
                     Point up = h*Math.Sin(roll)+normal*Math.Cos(roll);
                     int layer = 46;
-                    double e = born*Step(1,.60,fly)*(1-.57*wait);
+                    double e = born*Step(1,.60,fly)*(1-.72*wait);
                     double spark = Pulse(.43,.092,age)+Pulse(28.51,.15,c)+Pulse(29.31+.61*i,.21,c);
                     double flow = e*(.66+.41*pressure+spark);
                     V knot = View(p);
@@ -967,7 +975,7 @@ namespace FlyingSwordTrail
                         Flight(toward,orbit,ground,.16,y,r*.82,(age-.24-.095*j)*1.87,Warm,e*2.1,j);
                 }
 
-                double cast = rise*(1-take)*(1-.34*relay);
+                double cast = rise*(1-take)*(1-.73*relay);
                 if (cast > 0)
                 {
                     Point heart = new Point(0,y,0);

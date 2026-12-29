@@ -307,6 +307,37 @@ namespace FlyingSwordTrail
             return true;
         }
 
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+        private static extern IntPtr InitSound(IntPtr obj, IntPtr sel, IntPtr path, [MarshalAs(UnmanagedType.I1)] bool byReference);
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+        private static extern void SendFloat(IntPtr obj, IntPtr sel, float value);
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private static extern bool SoundCommand(IntPtr obj, IntPtr sel);
+
+        internal static IntPtr OpenSound(string path)
+        {
+            IntPtr file = CFStringCreateWithCString(IntPtr.Zero, path, Utf8);
+            if (file == IntPtr.Zero) return IntPtr.Zero;
+            try { return InitSound(CallPtr(GetClass("NSSound"), "alloc"), sel_registerName("initWithContentsOfFile:byReference:"), file, true); }
+            finally { CFRelease(file); }
+        }
+
+        internal static void SetSound(IntPtr player, float level, bool restart, double offset)
+        {
+            SendFloat(player, sel_registerName("setVolume:"), level);
+            if (!restart) return;
+            SoundCommand(player, sel_registerName("stop"));
+            SendDouble(player, sel_registerName("setCurrentTime:"), offset);
+            if (!SoundCommand(player, sel_registerName("play"))) Console.Error.WriteLine("Unable to play formation audio");
+        }
+
+        internal static void CloseSound(IntPtr player)
+        {
+            SoundCommand(player, sel_registerName("stop"));
+            Release(player);
+        }
+
         public static IntPtr GetClass(string name) { return objc_getClass(name); }
         public static IntPtr CallPtr(IntPtr obj, string sel) { return SendRetPtr(obj, sel_registerName(sel)); }
         public static IntPtr BeginActivity(IntPtr info, ulong options, IntPtr reason) { return SendULongPtrRetPtr(info, sel_registerName("beginActivityWithOptions:reason:"), options, reason); }

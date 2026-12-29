@@ -71,7 +71,7 @@ namespace FlyingSwordTrail
         // More samples along the spine keep the gold rings sharp at grazing angles.
         private static readonly double[] Facets = { 0, .14, .25, .33, .45, .60, .68, .84, .965, 1 };
 
-        private void Steel(int layer, Colossus b)
+        private void Steel(int layer, Colossus b, double mist = 0)
         {
             if (b.Face.Dot(_eye - b.Tip) < 0) b.Side = -b.Side;
             P3 face = b.Face;
@@ -90,24 +90,35 @@ namespace FlyingSwordTrail
                     double from = (fold + part / 3.0) * column, to = Math.Min(edge, from + column / 3);
                     if (to <= from) break;
                     double size = Px(b.At((from + to) * .5, 0, 0)) * b.W;
-                    double stride = column / (size < 60 ? 27 : size < 260 ? 51 : 81);
+                    double stride = column / (size < 60 ? 27 : size < 260 ? 51 : size < 550 ? 108 : 234);
                     int rows = (int)Math.Ceiling((to - from) / stride - 1e-8);
                     if (rows < 1) continue;
-                    int g = Grid(layer, size < 260 ? _art.BladeFar : _art.BladeNear, cols, rows + 1);
+                    BitmapSource surface = size < 260 ? _art.BladeFar : _art.BladeNear;
+                    int g = Grid(layer, surface, cols, rows + 1, mist > .01 ? 0 : 1);
                     for (int j = 0; j <= rows; j++)
                     {
                         double s = j == rows ? to : from + j * stride;
+                        if (mist > .01 && j > 0)
+                        {
+                            // Adjacent strips share their last row. Fade the blade into the bank.
+                            double visibility = Step(top, top - mist, s - .5 * stride);
+                            if (visibility > .01)
+                                Append(layer, new Patch { Image = surface, Alpha = (int)(visibility * 48 + .5),
+                                    First = g + (j - 1) * cols, Cols = cols, Rows = 2 });
+                        }
                         SectionAt section = SectionAtBlade(s);
                         for (int i = 0; i < cols; i++)
                         {
                             int k = Math.Abs(i - count);
                             double r = k == count ? margin : section.Half * Facets[k];
                             if (section.Spine > 0 && (k == 1 || k == 2)) r = section.Spine * (k == 1 ? .78 : 1);
-                            if (k == 3) r = Math.Max(r, section.Spine);
+                            if (k >= 3 && k < count) r = Math.Max(r, section.Spine);
                             double x = (i < count ? -r : r) + (k == count ? 0 : section.Center);
                             double lift = section.Height(x), slope = (section.Height(x + .012) - section.Height(x - .012)) / .024;
                             P3 p = b.At(s, x, lift), n = (face - b.Side * slope).Unit;
                             double light = b.Shine * (.60 + .40 * Math.Max(0, n.Dot(b.Key))) * facing;
+                            double specular = Math.Max(0, n.Dot((b.Key + (_eye - p).Unit).Unit));
+                            light += .23 * Math.Pow(specular, 22) + .11 * Math.Pow(specular, 5);
                             if (b.FlashPower > 0)
                             {
                                 P3 d = b.Flash - p;
@@ -122,13 +133,13 @@ namespace FlyingSwordTrail
                     }
                 }
             }
-            if (b.Edge > 0) Edges(layer + 1, b);
+            if (b.Edge > 0) Edges(layer + 1, b, mist);
         }
 
         private readonly V[] _rim = new V[28];
         private readonly double[] _rimWide = new double[28], _rimFine = new double[28];
 
-        private void Edges(int layer, Colossus b)
+        private void Edges(int layer, Colossus b, double mist)
         {
             double top = Math.Min(b.Top, BladeEnd);
             for (int side = 0; side < 2; side++)
@@ -136,12 +147,18 @@ namespace FlyingSwordTrail
                 int n = 0;
                 for (int i = 0; i < 28; i++)
                 {
-                    double s = top * Math.Pow(i / 27.0, 1.3);
+                    double s = top * Math.Pow(i / 27.0, 1.48);
                     P3 p = b.At(s, Outline(s, side == 1), 0);
                     V v;
                     if (!See(p, out v)) break;
                     double w = Px(p) * b.W;
-                    _rim[n] = v; _rimWide[n] = w * .042; _rimFine[n++] = Math.Max(1.1, w * .0065);
+                    if (mist > .01) w *= Step(top, top - mist, s);
+                    _rim[n] = v; _rimWide[n] = w * .042; _rimFine[n++] = Math.Max(1.1, w * .0065) * (mist > .01 ? Step(top, top - mist, s) : 1);
+                }
+                if (n > 1)
+                {
+                    Glow(layer, _rim[0], 18, Pale, b.Edge * .35);
+                    Line(layer, _rim[0], _rim[1], _rimFine[0], Pale, b.Edge * .79);
                 }
                 Ribbon(layer, _rim, n, _rimWide, Gold, b.Edge * .34);
                 Ribbon(layer, _rim, n, _rimFine, Pale, b.Edge * 1.25);

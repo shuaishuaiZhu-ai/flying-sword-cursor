@@ -202,7 +202,7 @@ namespace FlyingSwordTrail
             V prev = (p + s) * .5;
             for (int i = 1; i <= 5; i++)
             {
-                V next = Mix(Mix(p, q, i / 5.0), Mix(s, r, i / 5.0), .5 + (i == 5 ? 0 : .7 * (Rnd(i * 7.3 + b.R) - .5)));
+                V next = Mix(Mix(p, q, i / 5.0), Mix(s, r, i / 5.0), .5 + (i == 5 ? 0 : .19 * (Rnd(i * 7.3 + b.R + (start ? 0 : 1.72)) - .5)));
                 Line(layer + 1, prev, next, w * .29, vein, .84 * hot);
                 Line(layer + 1, prev, next, Math.Max(1, w * .073), b.Jade ? White : Gold, 1.35 * hot);
                 prev = next;
@@ -236,7 +236,7 @@ namespace FlyingSwordTrail
                     for (int n = 1; n <= 8; n++)
                     {
                         double u = n / 8.0;
-                        P3 tip = b.At(a + span * u, r + .16 * Math.Sin(8 * u + j) + .16 * (Rnd(j * 31 + n) - .5), 1.1);
+                        P3 tip = b.At(a + span * u, r + .24 * u * (j == 3 ? -1 : 1) + .07 * (Rnd(j * 31 + n) - .5), 1.1);
                         double k = glow * (1.1 - .9 * u);
                         Line(layer, At(root), At(tip), px * (.05 - .035 * u), b.Color, .7 * k);
                         Line(layer, At(root), At(tip), Math.Max(.8, px * (.015 - .009 * u)), Pale, 1.4 * k);
@@ -257,14 +257,26 @@ namespace FlyingSwordTrail
             Glow(layer, p, r * 5.2, Gold, .55 * power);
             Glow(layer, p, r * 2.3, Pale, 1.25 * power);
             V prev = p + new V(r, 0);
-            for (int i = 1; i <= 28; i++)
+            for (int i = 1; i <= 64; i++)
             {
-                V next = p + D(Tau * i / 28) * r;
+                double a = Tau * i / 64, hot = .5 + .5 * Math.Cos(a + .84);
+                V next = p + D(a) * r;
                 Quad(layer, _art.Relief, p, prev, next, p, 1, 0, .1, .1, .2, .2);
+                V near = p + (prev - p) * .76, far = p + (next - p) * .76;
+                Quad(layer, _art.Relief, prev, next, far, near, .53, .08 + .23 * hot, .27, .25, .29, .4);
+                Line(layer + 1, prev, next, Math.Max(.8, r * (.024 + .06 * hot)), Pale, (.42 + hot) * power);
+                Line(layer + 1, prev, next, .22 * r, Amber, (.06 + .29 * hot * hot) * power);
                 prev = next;
             }
-            for (int i = 0; i < 28; i++)
-                Line(layer, p + D(Tau * i / 28) * r, p + D(Tau * (i + 1) / 28) * r, Math.Max(.9, r * .10), Pale, 1.35 * power);
+            for (int i = 0; i < 50; i++)
+            {
+                double a = Tau * i / 50, b = a + Tau / 50;
+                V q = p + new V(Math.Cos(a), .26 * Math.Sin(a) - .23 * Math.Cos(a)) * (1.73 * r);
+                V end = p + new V(Math.Cos(b), .26 * Math.Sin(b) - .23 * Math.Cos(b)) * (1.73 * r);
+                if (Math.Sin(a) < 0 && (q - p).Length < r) continue;
+                Line(layer + 1, q, end, r * .045, Gold, (.25 + .35 * Math.Sin(a)) * power);
+                Line(layer + 1, q, end, r * .19, Amber, .14 * power);
+            }
         }
     }
 }

@@ -152,7 +152,7 @@ namespace FlyingSwordTrail
             if (c > Torn && c < 31.36)
             {
                 // Keep the point on the axis. Let the storm travel around it.
-                P3 tip = LastSword(c).Tip;
+                P3 tip = WorldTip(c);
                 double y = Along(PointHeight, 2, 1, c);
                 double elevation = Math.Atan2(tip.Y - eye.Y, tip.Z - eye.Z);
                 double angle = elevation + Math.Atan((y - 540) * Math.Tan(fov * Pi / 360) / 540);
@@ -161,14 +161,38 @@ namespace FlyingSwordTrail
             Aim(eye, eye + aim, fov);
         }
 
-        private Colossus LastSword(double c)
+        // Aim needs the world position before the current camera exists.
+        private static P3 WorldTip(double c)
         {
             double y = Along(Descent, 2, 1, c);
-            return new Colossus
+            return new P3(0, y, -(y - RestTip) * Math.Tan(Lean));
+        }
+
+        private Colossus LastSword(double c, double age = Fall)
+        {
+            Colossus blade = new Colossus
             {
-                Tip = new P3(0, y, -(y - RestTip) * Math.Tan(Lean)), Axis = new P3(0, Math.Cos(Lean), -Math.Sin(Lean)), Side = new P3(1, 0, 0),
+                Tip = WorldTip(c), Axis = new P3(0, Math.Cos(Lean), -Math.Sin(Lean)), Side = new P3(1, 0, 0),
                 W = 330, Top = BladeEnd, Shine = .72 + .17 * Step(Torn, 20.1, c), Key = new P3(-.45, .35, -.82).Unit
             };
+            // Frame the entire sword at a steady rate in log magnification.
+            // Use the stage clock here. The seal clock slows almost to a stop during the charge.
+            double track = Range(30.76, 30.93, 33.20, Fall, age);
+            if (track > 0)
+            {
+                double pull = Range(30.76, 31.91, 32.62, Fall, age);
+                double returnTrip = Step(32.62, Fall, age);
+                double full = BladeWidth * Mix(968, 878, Step(31.77, 32.52, age));
+                double near = Mix(748, 722, returnTrip);
+                double width = near * Math.Pow(full / near, pull);
+                double y = Mix(Mix(954, 1163, returnTrip) - 81 * Range(30.94, 31.51, 31.55, 31.91, age), 540 + .5 * full / BladeWidth, pull);
+                double z = _focal * blade.W / width;
+                double pitch = Mix(.36, .105, returnTrip) * (1 - pull);
+                P3 axis = _camUp * Math.Cos(pitch) + _camAhead * Math.Sin(pitch);
+                blade.Tip = Mix(blade.Tip, _eye + (_camAhead + _camUp * ((540 - y) / _focal)) * z, track);
+                blade.Axis = Mix(blade.Axis, axis, track).Unit;
+            }
+            return blade;
         }
 
         private static double Turn(double c)
@@ -185,7 +209,7 @@ namespace FlyingSwordTrail
         {
             double c = SceneTime(age), press = Press(c), fire = Range(21.18, 22.36, 31, 32, c);
             Vantage(c);
-            Colossus b = LastSword(c);
+            Colossus b = LastSword(c, age);
             // The cloud keeps sinking as the point crosses it at y = 825.
             double sink = Range(15.25, Torn + .16, Torn + .18, 19.70, c);
             _sag = 175 * sink / Step(15.25, Torn + .16, Torn) + 52 * press;
@@ -239,6 +263,12 @@ namespace FlyingSwordTrail
                 Ledge(c, press, fire, (1 - settle) * (1 - Range(19.45, 20.23, 21.17, 22.32, c)) * Step(31.35, 31, c));
             }
             else Peaks(20, 150, .5, -260);
+            double haze = Range(17.4, 19.1, 20.65, 21.81, c);
+            if (haze > 0)
+            {
+                Sprite(21, _art.Maw, new V(960 + 60 * Math.Sin(c), 1080), 2400, 986, 0, .55 * haze, .74);
+                Glow(21, new V(960, 851), 840, 0x718dca, .21 * haze, 294);
+            }
             if (c < Torn) Premonition(c, answer);
             if (c < 31.45) Shroud(c, b, height);
             if (c > Torn) Blade(c, b, press);
@@ -295,7 +325,7 @@ namespace FlyingSwordTrail
 
         private static double Flicker(double x)
         {
-            return x < 0 || x > .9 ? 0 : Math.Exp(-5 * x) * (.55 + .45 * Math.Sin(41 * x)) + .6 * Pulse(.34, .07, x);
+            return Range(0, .056, .068, .83, x) * Math.Exp(-2.85 * Math.Max(0, x - .066));
         }
 
         // ------------------------------------------------------------------ land and mist
@@ -409,7 +439,7 @@ namespace FlyingSwordTrail
             double scale = Math.Max(.38, Math.Min(1.76, Px(middle) / .69));
             double cold = .60 * flash + .48 * Flicker(c - Torn);
             for (int j = 0; j < ForkAt.Length; j++)
-                cold += .39 * Flicker(c - ForkAt[j]);
+                cold += .27 * Flicker(c - ForkAt[j]);
             for (int k = 0; k < 3; k++)
             {
                 bool front = k == 2;
@@ -441,7 +471,7 @@ namespace FlyingSwordTrail
                     double dx = (cs * x - sn * y) * (1 + .52 * push) + drift + wind * t * (front ? .56 : .72);
                     double dy = (cs * y + sn * x) * (1 + .36 * push) + rise + .014 * Math.Cos(7 * x + y * 4.2 + k - 1.12 * t);
                     double light = power + cold * (.31 + .64 * centre) + (front ? .14 * centre * squeeze : 0);
-                    if (!front) light *= 1 - .52 * Step(.19, .71, dy);
+                    if (!front) light *= 1 - .29 * Step(.19, .71, dy);
                     V p = lip + new V(dx, dy) * unit;
                     Node(v++, p, u, w, Clamp(light));
                 }
@@ -463,7 +493,7 @@ namespace FlyingSwordTrail
             }
             if (c <= Torn) return;
 
-            double rise = Step(31, 31.36, c);
+            double rise = Step(30.76, 30.94, c);
             double along = Mix(height / b.W + .48 * Step(Torn + .25, 20.0, c), BladeEnd, rise);
             P3 crown = b.At(along, 0, 0);
             V head;
@@ -473,12 +503,24 @@ namespace FlyingSwordTrail
             if (c < coverStart) return;
             double size = Math.Min(1050, b.W * Px(crown));
             if (head.Y < -size * 2 && c > 21.2) return;
-            double density = Range(coverStart, 22.45, 31.13, 31.43, c);
+            double density = Range(coverStart, 22.45, 30.77, 30.95, c);
             double cover = .79;
             if (density > 0)
             {
                 Curtain(35, 0, head - new V(.43 * size, 1.14 * size), new V(.32 * size, 1.68 * size), new V(size * .81, 0), density, .69);
                 Curtain(35, 3, head - new V(-.36 * size, .91 * size), new V(-.32 * size, 1.34 * size), new V(size * .70, 0), density, .77);
+            }
+            // Wrap the bright bevels as well as the centre, especially on the low-angle shot.
+            double bank = Range(23.61, 24.38, 29.12, 30.19, c);
+            if (bank > 0)
+            {
+                for (int i = -1; i <= 1; i++)
+                {
+                    double drift = .077 * Math.Sin(1.83 * c + 2 * i);
+                    V p = head + new V(size * (.52 * i + drift), -size * (.05 + .11 * i));
+                    Tile2(36, _art.Shreds, 3, 3, i < 0 ? 0 : i == 0 ? 4 : 7,
+                        p, size * 1.65, size * .99, .19 * i + drift, bank * .82, .63);
+                }
             }
             const double loose = 1;
             for (int flank = -1; flank <= 1; flank += 2)
@@ -501,7 +543,7 @@ namespace FlyingSwordTrail
             }
         }
 
-        private static readonly double[] ForkAt = { Torn + .78, 17.76, 18.09, 18.18, 18.63, 19.02, 19.29, 19.71, 19.83, 20.28, 20.75, 20.96 };
+        private static readonly double[] ForkAt = { 17.08, 18.18, 19.37, 20.68 };
         private void SkyFire(double c, Colossus b, double along)
         {
             for (int i = 0; i < ForkAt.Length; i++)
@@ -528,21 +570,22 @@ namespace FlyingSwordTrail
         private void Blade(double c, Colossus b, double press)
         {
             double exposed = Math.Max(0, (SkyHigh - _sag - b.Tip.Y) / (b.Axis.Y * b.W));
-            b.Top = Mix(exposed + .48 * Step(Torn + .25, 20.0, c) + .80 * Step(18.94, 20.02, c), BladeEnd, Step(31, 31.36, c));
+            b.Top = Mix(exposed + .48 * Step(Torn + .25, 20.0, c) + .80 * Step(18.94, 20.02, c), BladeEnd, Step(30.76, 30.94, c));
             if (b.Top < .001) return;
             double charge = 0;
             for (int k = 0; k < 10; k++) charge += Step(0, .06, c - Arrival(k));
             double cold = Range(Torn, Torn + .28, 20.98, 21.61, c);
             b.Edge = .1 * charge + .45 * press * Step(21.4, 21.6, c) + .43 * Range(27.8, 31, 31.4, 32.3, c);
-            b.FlashPower = .55 * cold * (Flicker(c - 18.63) + Flicker(c - 19.71) + Pulse(20.76, .11, c)) + .33 * press;
+            b.FlashPower = .33 * press;
+            foreach (double stroke in ForkAt) b.FlashPower += .75 * cold * Flicker(c - stroke);
+            b.Key = new P3(-.38 + .29 * Math.Sin(1.53 * c), .36, -.82).Unit;
             b.Edge += .62 * RecoilLift(c);
             b.Flash = b.At(1.4 + .5 * Math.Sin(3 * c), -.55, .52);
             b.FlashReach = 520;
-            if (c > 31 && c < 31.92)
-            {
-                Hilt(29, b, HiltView.Below, Range(31.16, 31.36, 31.73, 31.92, c));
-            }
-            Steel(30, b);
+            if (c > 30.85 && c < 32.84)
+                Hilt(29, b, HiltView.Side, Range(30.85, 30.94, 32.66, 32.84, c));
+            double mist = Range(18.2, 20.2, 30.76, 30.94, c);
+            Steel(30, b, mist * (1.31 + 1.36 * Range(23.61, 24.38, 29.12, 30.19, c)));
             if (c > 18.28 && c < 21.85) CatchSky(b, c);
             for (int k = 0; k < 10; k++)
             {
@@ -560,7 +603,7 @@ namespace FlyingSwordTrail
             double power = (.58 * Step(21.70, 22.46, c) + .42 * Step(24.8, 28.9, c)) * Step(33.21, 33.13, c);
             power *= 1 - Range(30.86, 31, 31, 31.13, c);
             // The cloud lip obscures the arcs as well as the blade.
-            if (power > 0) Crawl(c < 31.45 ? 33 : 38, b, c, power * (1 + .46 * Range(28.45, 29.2, 31, 31.29, c)));
+            if (power > 0) Crawl(c < 31.45 ? 33 : 38, b, c, power * (.62 + .24 * Range(28.45, 29.2, 31, 31.29, c)));
             if (c > 31.38) BrandStorm(c, b);
         }
 
@@ -580,11 +623,11 @@ namespace FlyingSwordTrail
                 P3 p = b.At(s, Outline(s, side > 0) + side * air, seed * .26 - .07);
                 V q;
                 if (!See(p, out q)) continue;
-                double radius = Px(p) * b.W, r = (.0016 + seed * seed * .0045) * radius;
+                double radius = Px(p) * b.W, r = (.001 + seed * seed * .0023) * radius;
                 double glow = light * Range(0, .23, .54, 1, u) * (.52 + .53 * flash);
-                V tail = q + new V(-side * drift * .015, -.012 - .019 * seed) * radius;
+                V tail = q + new V(.009 - side * drift * .019, -.021 - .024 * seed) * radius;
                 Line(34, q, tail, Math.Max(.84, r * .29), 0x94fff1, glow * .78);
-                Glow(34, q, 1 + r * 1.48, White, glow);
+                Glow(34, q, .6 + r, White, .45 * glow, 1.8 * r);
             }
         }
 
@@ -620,13 +663,13 @@ namespace FlyingSwordTrail
             double close = Range(18.28, 19.45, 21.05, 21.85, c);
             double flash = .57 * Flicker(c - 19.29) + .67 * Flicker(c - 19.71)
                 + Pulse(20.32, .091, c) + .81 * Pulse(20.56, .12, c) + .43 * Flicker(c - 20.78);
-            const int cols = 29;
-            const double stride = .034;
+            const int cols = 49;
+            const double stride = .016;
             if (close < .01) return;
             int rows = 1 + (int)Math.Ceiling(b.Top / stride);
             double glint = .28 * Flicker(c - 19.71) + .87 * Pulse(20.32, .14, c) + .68 * Pulse(20.57, .16, c);
             int gold = glint * close < .012 ? -1 : Grid(32, _art.VortexGold, cols, rows, .84 * glint * close);
-            int sky = Grid(31, _art.Maw, cols, rows, close * (.52 + .21 * flash));
+            int sky = Grid(31, _art.Maw, cols, rows, close * (.32 + .14 * flash));
             for (int j = 0; j < rows; j++)
             {
                 double s = Math.Min(j * stride, b.Top);
@@ -645,7 +688,7 @@ namespace FlyingSwordTrail
                     double bevel = Step(.2, .57, edge);
                     double u = .49 + .048 * (20.35 - c) + .081 * ray.X * (.22 + .78 * bevel) + .229 * f;
                     double y = .5 + .128 * ray.Y * (.24 + .76 * bevel) + .224 * (1.27 - s) + .069 * (20.22 - c);
-                    double light = .68 + .30 * edge - .46 * wave * (1 - bevel);
+                    double light = (.68 + .30 * edge - .46 * wave * (1 - bevel)) * Step(b.Top, b.Top - .95, s);
                     double warm = (.16 + .55 * wave + .26 * edge) * Step(.97, .75, edge) * (.24 + .76 * bevel);
                     if (gold >= 0)
                         Spot(gold + j * cols + i, p, Clamp(.55 + .116 * ray.X * bevel + .29 * f),
@@ -995,13 +1038,14 @@ namespace FlyingSwordTrail
             {
                 for (int i = 0; i < 33; i++)
                 {
-                    double f = i / 32.0, s = .055 + 1.68 * f;
+                    double f = i / 32.0, s = 2.56 * f;
+                    double taper = Step(1, .65, f);
                     double edge = Outline(s, sign > 0);
                     P3 p = b.At(s, edge, 0);
                     double width = Px(p) * b.W;
                     _path[i] = At(p);
-                    _fine[i] = width * (.006 + .009 * Math.Sin(f * Pi));
-                    _wide[i] = width * (.061 + .106 * Math.Sin(f * Pi));
+                    _fine[i] = taper * width * (.006 + .009 * Math.Sin(f * Pi));
+                    _wide[i] = taper * width * (.061 + .106 * Math.Sin(f * Pi));
                 }
                 Ribbon(43, _path, 33, _wide, Gold, .86 * burn);
                 Ribbon(43, _path, 33, _fine, White, 1.88 * burn);
