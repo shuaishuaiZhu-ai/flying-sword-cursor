@@ -68,7 +68,7 @@ namespace FlyingSwordTrail
             Dim(0, 1);
             LampRing(300, 420, .30 + 1.1 * hot * Math.Exp(-6 * open));
             LampRing(r, 170 + .20 * r, 1.25 * hot * Math.Exp(-1.3 * open));
-            Storm(2, .02 * (age - Ascent), .20 + .5 * hot * Math.Exp(-3 * open), 1);
+            Storm(2, .02 * (age - Ascent), StormFloor + .5 * hot * Math.Exp(-3 * open), 1);
             if (hot > 0)
             {
                 double fire = hot * Math.Exp(-1.1 * open);

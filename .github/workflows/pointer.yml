@@ -22,13 +22,13 @@ jobs:
           name: win
           path: exe
           github-token: ${{ github.token }}
-          run-id: 52450312802
+          run-id: 52452127968
       - name: Test both immediate and continuous cursor tracking in the release executable
         shell: powershell
         run: |
           $hash = (Get-FileHash exe\FlyingSword.exe -Algorithm SHA256).Hash
           Write-Host "Release SHA256 $hash"
-          if ($hash -ne 'c8fefd85742d6af269867bb5e15f29d3a79c15a048210c509ac320d7e3c78f30') { throw 'Unexpected binary' }
+          if ($hash -ne '497e85adf32bf5033c8dac3859f3793f07981812fcf697fa83ad541a2ed25c29') { throw 'Unexpected binary' }
           $fw = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319"
           $failed = 0
           foreach ($probe in 'Timing', 'Follow') {
