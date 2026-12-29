@@ -147,24 +147,31 @@ namespace FlyingSwordTrail
         // The heaviest one of the film is the last strike with 3.2, everything before it stays below 1.6.
         private void Quake(double age)
         {
-            double force = 0;
+            if (age >= 21 && age < Fall) return;
+            if (age >= 35.67)
+            {
+                double dawn = age - Home;
+                double drift = Range(.25, 3.64, 3.99, 4.69, dawn);
+                _zoom = 1 + .15 * drift;
+                _shakeX = 69 * drift;
+                _shakeY = -32 * drift;
+                return;
+            }
             foreach (V[] act in new[] { ChaseBlows, DecreeBlows, CleaveBlows })
                 foreach (V blow in act)
                 {
                     double dt = age - blow.X;
-                    if (dt > 0 && dt < 1.4) force += blow.Y * Math.Exp(-5.2 * dt);
+                    if (dt <= 0 || dt >= 1.4) continue;
+                    double force = blow.Y * Step(0, .052, dt) * Math.Exp(-5.6 * dt) * Step(35.67, 35.35, age);
+                    double recoil = 1 - 1.68 * Step(.037, .118, dt) + .68 * Step(.12, .24, dt);
+                    double bearing = age < Ascent ? 2.1 * blow.X : Pi * .5;
+                    V down = D(bearing);
+                    V motion = down * (12 * recoil + 13 * (SkyNoise(dt * 12, blow.X) - .5))
+                        + down.Perp * (7 * (SkyNoise(dt * 15, blow.X + 17) - .5));
+                    _shakeX += motion.X * force;
+                    _shakeY += motion.Y * force;
+                    _zoom += .008 * force;
                 }
-            // During the blessings it is the storm, not the camera, that reacts.
-            if (age >= 21 && age < Fall) return;
-            if (age >= 35.67)
-            {
-                _zoom = 1 + .011 * Range(20.17, 21.85, 22.23, 23.87, age - Home + 19.18);
-                return;
-            }
-            force *= Step(35.67, 35.35, age);
-            _shakeX = 13 * force * Math.Sin(age * 87);
-            _shakeY = 16 * force * Math.Cos(age * 105);
-            _zoom = 1 + .012 * Math.Min(3, force);
         }
 
         // Hidden cut at Fall: the last moment of silence. Gold veins burn on the blade, the sky has gone dark.

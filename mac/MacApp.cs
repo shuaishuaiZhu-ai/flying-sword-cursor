@@ -23,6 +23,7 @@ namespace FlyingSwordTrail
         public static int Size = 64;
         public static bool SwordPointer = true;
         public static bool RequireCtrl = false;
+        public static int Volume;
         public static ArrayFormation Formation = ArrayFormation.HeavenCrown;
 
         private static string FilePath
@@ -41,6 +42,7 @@ namespace FlyingSwordTrail
                 if (v.Length > 3) RequireCtrl = v[3] == "1";
                 ArrayFormation formation;
                 if (v.Length > 4 && Enum.TryParse(v[4], out formation) && Enum.IsDefined(formation)) Formation = formation;
+                if (v.Length > 5 && int.TryParse(v[5], out int level) && level >= 0 && level <= 100) Volume = level;
             }
             catch { } // missing or damaged: keep the defaults
         }
@@ -48,7 +50,7 @@ namespace FlyingSwordTrail
         public static void Save()
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-            File.WriteAllLines(FilePath, new string[] { Style, Size.ToString(), SwordPointer ? "1" : "0", RequireCtrl ? "1" : "0", Formation.ToString() });
+            File.WriteAllLines(FilePath, new string[] { Style, Size.ToString(), SwordPointer ? "1" : "0", RequireCtrl ? "1" : "0", Formation.ToString(), Volume.ToString() });
         }
     }
 
@@ -237,6 +239,7 @@ namespace FlyingSwordTrail
                 _life.Exit += delegate
                 {
                     _shuttingDown = true;
+                    _engine?.Sound.Stop();
                     if (_poll != null) { _poll.Dispose(); _poll = null; }
                     Desktop.HidePointer(false);
                     Desktop.PreventAppNap(false);
@@ -247,6 +250,7 @@ namespace FlyingSwordTrail
 
             Desktop.PreventAppNap(true);
             _engine = new SwordTrailEngine(Program.BaseDir);
+            _engine.Sound.Volume = Settings.Volume;
             _engine.CircleDetector.RequireCtrl = Settings.RequireCtrl;
             if (Settings.Formation != _engine.SelectedFormation) _engine.SelectedFormation = Settings.Formation;
             _leftPresses = Desktop.Presses(true);
@@ -482,6 +486,13 @@ namespace FlyingSwordTrail
             AddFormation(array, "八卦天罡剑阵 (60剑 · 精雕星盘八卦太极)", ArrayFormation.BaguaTiangang);
             AddFormation(array, "五行圣剑大阵 (50剑 · 五芒阵盘五剑齐聚)", ArrayFormation.FiveElements);
             AddFormation(array, "大庚剑阵 · 凡人72剑 (青竹蜂云剑+辟邪金雷+落花)", ArrayFormation.HeavenCrown);
+            NativeMenu sound = Sub(array, "一剑开天 · 音量");
+            foreach (int level in new[] { 0, 25, 50, 75, 100 })
+                Item(sound, level == 0 ? "静音" : level + "%", delegate
+                {
+                    _engine.Sound.Volume = Settings.Volume = level;
+                    Settings.Save();
+                }, delegate { return Settings.Volume == level; });
             AddFormation(array, "万剑归宗 · 长版 " + SwordArrayEffect.MyriadDuration + " 秒（大庚剑阵 · 一剑开天）", ArrayFormation.MyriadSwords);
             menu.Add(new NativeMenuItemSeparator());
 

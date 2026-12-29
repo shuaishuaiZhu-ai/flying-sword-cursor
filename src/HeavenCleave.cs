@@ -9,6 +9,8 @@ namespace FlyingSwordTrail
         private const double Heave = Fall + .04;
         private const double Loose = Fall + .17;
         private const double DiveCut = 33.755;
+        private const double PassTip = DiveCut - .053;
+        private const double ClearSky = DiveCut + .025;
         private const double JadeContact = 34.40;
         private const double JadeHeight = 74, BronzeHeight = 46;
         private const double BronzeContact = JadeContact + 1.0 / 6;
@@ -30,9 +32,13 @@ namespace FlyingSwordTrail
                 LiveEdge(b, age, 0);
                 BeyondHorizon(b, age);
             }
-            else if (age < DiveCut) Drop(age);
-            // Hand off at the same point on the falling blade at either refresh rate.
-            else if (age < Pierce - 1.0 / 120) Strike(age);
+            else if (age < Pierce)
+            {
+                // Pass through the base of the storm before looking back up from the lake.
+                if (age < ClearSky) Drop(age);
+                if (age >= PassTip) Strike(age);
+                CloudPass(age - DiveCut);
+            }
             else
             {
                 if (age >= Pierce + Slip) Dawn(age);
@@ -50,9 +56,9 @@ namespace FlyingSwordTrail
             double fall = Math.Max(0, age - Loose), lift = Step(Heave, Loose - .05, age);
             double run = fall / (DiveCut - Loose), close = Step(.02, .94, run);
             double down = 775 * run * run - 46 * lift;
-            P3 eye = _eye - b.Axis * (280 * run * run) + normal * (26 * lift * (1 - close) - 242 * close);
+            P3 eye = _eye - b.Axis * (280 * run * run) + normal * (26 * lift * (1 - close) - 89 * close);
             P3 look = Mix((new P3(0, 500, 0) - _eye).Unit, -normal, close).Unit;
-            Aim(eye, eye + look * 100, 66 - 22 * close, .045 * close);
+            Aim(eye, eye + look * 100, 66 - 11 * close, .045 * close);
             b.Tip -= b.Axis * down;
             b.Top += Math.Max(0, down) / b.W;
             b.Edge = 1 + .33 * lift;
@@ -69,9 +75,52 @@ namespace FlyingSwordTrail
                 Rift(5, _art.Rift, r, 60 + .17 * r, 0, Tau, age * .9, delegate(double a) { return fire; });
                 Rift(5, _art.Thunder, r * .74, 40 + .11 * r, 0, Tau, 2 - age * 1.3, delegate(double a) { return fire * .8; });
             }
-            Peaks(20, 150, .5 + .5 * hot * Math.Exp(-2.4 * open), -260);
+            Peaks(age < PassTip ? 20 : 6, 150, .5 + .5 * hot * Math.Exp(-2.4 * open), -260);
+            if (age >= PassTip) return;
+            DivePose(ref b, age);
             Flank(b, age, lift);
             BeyondHorizon(b, age);
+        }
+
+        // The foreground cloud crosses the lens once. The sword descends on both sides of the cut.
+        private void CloudPass(double t)
+        {
+            double cover = Range(-.087, -.004, .001, .043, t);
+            if (cover <= 0) return;
+            double depth = Math.Max(1, _halfHeight / 540);
+            double width = Math.Max(3460 * depth, _halfWidth * 3.04);
+            double y = 540 - 22400 * depth * t;
+            Sprite(52, _art.Vault, new V(960 - t * 950, y), width, 2010 * depth, .054, cover, .85);
+            Sprite(53, _art.Shelf, new V(960, y + 297 * depth), width, 2190 * depth, -.085, .57 * cover, .89);
+            // Keep the blade's reflected light travelling down through the cloud.
+            V glint = new V(902 - 370 * t, 487 + t * 8650);
+            Glow(54, glint, 670, Gold, .34 * cover, 1210);
+            Glow(54, glint, 85, Pale, .52 * cover, 1040);
+        }
+
+        private void DivePose(ref Colossus b, double age)
+        {
+            double t = age - DiveCut;
+            if (t <= -.115 || t >= .23) return;
+            if (t >= 0)
+            {
+                // Enter the lake shot as soon as the cloud clears.
+                double screen = 31 + 303 * t;
+                double correction = (At(b.Tip).Y - screen) * Step(.23, .085, t);
+                b.Tip += _camUp * (correction / Px(b.Tip));
+                return;
+            }
+            double follow = Step(-.115, -.06, t);
+            double size = 1030 + 120 * Math.Sin(13 * t);
+            double z = b.W * _focal / size;
+            double y = 1830 + 4200 * (t + .053);
+            V point = new V(910 - 560 * (t + .053), y);
+            P3 ray = _camAhead + (_camRight * (point.X - 960) + _camUp * (540 - point.Y)) * (1 / _focal);
+            b.Tip = Mix(b.Tip, _eye + ray * z, follow);
+            b.Axis = Mix(b.Axis, _camUp * Math.Cos(.044) + _camRight * Math.Sin(.044), follow).Unit;
+            b.Side = Mix(b.Side, _camRight * Math.Cos(.044) - _camUp * Math.Sin(.044), follow).Unit;
+            b.Side = b.Face.Cross(b.Axis).Unit;
+            b.Shine = Mix(b.Shine, .89, follow);
         }
 
         // Tall windows see both the base of the mountains and the opening in the clouds.
@@ -146,7 +195,7 @@ namespace FlyingSwordTrail
                     V p;
                     if (!See(b.At(u, x, 0), out p)) break;
                     if (i > 0 && Math.Max(last.Y, p.Y) > Top - 120 && Math.Min(last.Y, p.Y) < Bottom + 120)
-                        Bolt(36, last, p, 55 + 35 * heat, 3.8 + 2 * heat, i + side * 17, age, .85 + .36 * heat, Gold);
+                        Bolt(36, last, p, 55 + 35 * heat, 3.8 + 2 * heat, i + side * 17, age, (.85 + .36 * heat) * Step(Pierce, Pierce - .065, age), Gold);
                     last = p;
                 }
             }
@@ -190,9 +239,12 @@ namespace FlyingSwordTrail
             double radius = 298 + 41 * (1 - open) + 92 * brace - 70 * press - 117 * drive;
             P3 eye = center + new P3(Math.Sin(orbit) * radius, 145 - 72 * brace - 110 * Step(-.12, .40, t) - 43 * drive, -Math.Cos(orbit) * radius);
             P3 ahead = (center + Up * (45 + 14 * brace - 32 * press - 20 * ward * (1 - press) - 35 * Step(0, .103, after)) - eye).Unit;
-            Aim(eye, eye + ahead * 100, 44 - 3 * open + 9 * drive, .24 * orbit);
+            double tilt = Step(DiveCut + .125, DiveCut - .072, age);
+            Aim(eye, eye + (ahead + Up * (.74 * tilt)) * 100, 44 - 3 * open + 9 * drive, .24 * orbit);
 
-            Water(t, open, orbit, press, drive);
+            double handoff = Step(Pierce - .067, Pierce, age);
+            Water(t, open, orbit, press, drive, At(star), Px(star) * 14);
+            if (handoff > 0) World(1.54, handoff, 1);
             double crown = Range(.122, .198, .32, .465, t);
             if (crown > 0)
             {
@@ -228,8 +280,12 @@ namespace FlyingSwordTrail
             b.Heat *= 1 - .62 * dim;
             b.HitPower *= 1 - .65 * dim;
             b.FlashPower *= 1 - .60 * dim;
+            int rimStart = _count;
             SortHoops(8, star, 170);
             DrawHoop(y); DrawHoop(b);
+            if (handoff > 0)
+                for (int i = rimStart + 1; i <= _count; i++)
+                    _patches[i].Alpha = (int)(_patches[i].Alpha * (1 - handoff));
             Flecks(y, JadeCuts);
             Flecks(b, BronzeCuts);
 
@@ -260,7 +316,7 @@ namespace FlyingSwordTrail
                 BreakScar(y, At(y.Center), age - JadeBreak, age - JadeSplit);
                 BreakScar(b, At(b.Center), age - BronzeBreak, age - BronzeSplit);
             }
-            double burn = Step(.332, .394, t), power = burn * (.35 + .65 * press);
+            double burn = Step(.332, .394, t), power = (1 - handoff) * burn * (.35 + .65 * press);
             double radiusPx = Px(star) * 14 * (1 - .2 * press);
             Glow(28, c, 390 + 340 * drive, Gold, power * .56);
             Glow(28, c, 340 + 1000 * press, Pale, power, 10 + 28 * drive, orbit * .17);
@@ -273,7 +329,11 @@ namespace FlyingSwordTrail
                 for (int sign = -1; sign <= 1; sign += 2)
                 {
                     V cut = c + new V(sign * 370 * split, (29 * sign - 65) * split);
-                    StarHalf(29, cut, radiusPx, sign, (.28 - .42 * sign) * split, age);
+                    double clock = age - Pierce;
+                    V end = new V(960 + sign * (335 + clock * 3040), 409 + clock * (-1290 + 1900 * sign));
+                    cut = Mix(cut, end, handoff);
+                    StarHalf(29, cut, Mix(radiusPx, 105 + 192 * clock, handoff), sign,
+                        Mix((.28 - .42 * sign) * split, .26 - .39 * sign + clock * (2.55 - 5.4 * sign), handoff), age);
                 }
             }
             if (burn > 0)
@@ -309,19 +369,38 @@ namespace FlyingSwordTrail
                     Glow(29, root, 30 + 40 * drive, Pale, power * .7);
                 }
             }
+            // Match the outgoing camera in world space before it takes over at Pierce.
+            double local = age - Pierce;
+            if (handoff > 0)
+            {
+                double scale = 930.0 / width;
+                double goalY = 995.7 + local * 10230 / (1 - 42 * local);
+                P3 goal = _eye + _camAhead * (_focal / scale) + _camUp * ((540 - goalY) / scale);
+                s.Tip = Mix(tip, goal, handoff);
+                s.Axis = Mix(axis, _camUp, handoff).Unit;
+                s.Side = Mix(s.Side, _camRight, handoff).Unit;
+                s.Top = Mix(s.Top, BladeEnd, handoff);
+                s.Shine = Mix(.8, 1, handoff);
+                s.FlashPower *= 1 - handoff;
+                s.Edge = Mix(s.Edge, 1.5, handoff);
+            }
+            DivePose(ref s, age);
             Flank(s, age, 1);
             Shards(age, y, b);
-            Wall(41, -1, Step(.125, .504, t), t, .95);
-            Wall(39, 1, Step(.186, .564, t), t, .85);
+            Wall(11, -1, Step(.125, .504, t), t, .95);
+            Wall(10, 1, Step(.186, .55, t), t, .85);
             if (after > 0)
             {
-                double flare = Step(.043, .11, after);
-                V point = At(tip);
-                Glow(46, point, 110 + 270 * flare, Pale, .81 * flare);
-                Glow(46, point, 1280 * flare, Gold, .93 * flare, 9 + 30 * flare);
-                Tile2(45, _art.Impact, 2, 2, 1, point, 2050 * flare, 1130 * flare, 0, .63 * flare);
-                Glow(46, c, 380 * flare, Gold, .78 * flare, 940 * flare);
+                Impact(At(s.Tip), Step(.028, .094, after));
             }
+        }
+
+        private void Impact(V point, double flare)
+        {
+            Glow(46, point, 335, Pale, .54 * flare);
+            Glow(46, point, 1190, Gold, .63 * flare, 37);
+            Tile2(45, _art.Impact, 2, 2, 1, point, 1680, 965, 0, .39 * flare);
+            Glow(46, new V(960, 490), 310, Gold, .36 * flare, 810);
         }
 
         // Each rim casts its own element up against the point. The crest folds in, then races back to the scar.
@@ -337,7 +416,7 @@ namespace FlyingSwordTrail
             rim.Heat += force * .41;
             rim.Hit = Mix(rim.Hit, (t - start) * (rim.Jade ? 1.84 : 4.03), Step(.075, .028, t));
             rim.HitPower *= 1 + .75 * force;
-            const int cols = 21, rows = 10;
+            const int cols = 52, rows = 22;
             for (int k = 0; k < 4; k++)
             {
                 int g = Grid(26, rim.Jade ? _art.Wake : _art.Thunder, cols + 1, rows + 1, force * (rim.Jade ? .88 : .60));
@@ -346,7 +425,7 @@ namespace FlyingSwordTrail
                     double u = i / (double)cols, a = Tau * (k + u) / 4 + (rim.Jade ? 4.2 : -6.3) * t;
                     double intact = Step(.079, .001, rim.SinceBreak(Math.IEEERemainder(a - rim.Phase, Tau)));
                     double wave = .084 * Math.Sin(7 * a - t * 18) + .064 * Math.Cos(14 * a + 13 * t);
-                    P3 edge = Mix(tip, rim.At(a, .97, 1.02), intact);
+                    P3 edge = rim.At(a, .97, 1.02);
                     for (int j = 0; j <= rows; j++)
                     {
                         double r = j / (double)rows;
@@ -354,7 +433,7 @@ namespace FlyingSwordTrail
                         double arch = Math.Sin(Pi * r) * ((17 - 24 * back) + 37 * wave);
                         P3 p = Mix(tip, edge, r) + rim.N * (arch * intact);
                         double fade = Step(0, .085, r) * Step(1, .89, r) * Step(1, .82, v) * Step(0, .14, v);
-                        Node(g + j * (cols + 1) + i, At(p), u, v, fade);
+                        Spot(g + j * (cols + 1) + i, p, u, v, fade * intact * Range(0, .064, .936, 1, u));
                     }
                 }
             }
@@ -384,7 +463,7 @@ namespace FlyingSwordTrail
                 for (int j = 1; j <= 18 * crack; j++)
                 {
                     double u = j / 18.0, a = rim.Phase + side * u * .94;
-                    double seam = .46 + .58 * (Rnd(26 * side + j) - .5);
+                    double seam = .45 + .15 * Math.Sin(j * .53 + side) + .18 * (Rnd(26 * side + j) - .5);
                     V q = At(rim.At(a, seam, 1.1));
                     double energy = (1 - .69 * u) * Step(u - .13, u + .07, crack);
                     Line(27, p, q, 10, rim.Color, .60 * energy);
@@ -441,33 +520,35 @@ namespace FlyingSwordTrail
             }
         }
 
-        // One wall of water. rise 1 is as high as it gets. part cuts it along the middle of the screen: -1 left, 1 right, 0 whole.
-        private void Wall(int layer, int side, double rise, double t, double light, int part = 0, V move = new V())
+        // Each wave has an intact tail. Its leading lip rolls away with the spray.
+        private void Wall(int layer, int side, double rise, double t, double light, V move = new V())
         {
             if (rise <= 0) return;
-            bool front = side < 0;
-            double top = Mix(Math.Max(Bottom + 160, 1240), front ? 40 : 190, rise) + 14 * Math.Sin(t * 21 + side);
+            bool left = side < 0;
+            double top = Mix(Math.Max(Bottom + 160, 1240), left ? 40 : 190, rise) + 14 * Math.Sin(t * 13 + side);
             double h = Math.Max(Bottom + 90, 1170) - top;
             if (h <= 0) return;
-            double w = Math.Min(h, 1330) * (front ? 1.85 : 1.70);
-            double x0 = 960 + side * Mix(_halfWidth + 700, _halfWidth - (front ? 640 : 520), rise) - w * .5;
-            double from = part > 0 ? Math.Max(x0, 960) : x0, to = part < 0 ? Math.Min(x0 + w, 960) : x0 + w;
-            if (to <= from) return;
-            const int cols = 13, rows = 7;
+            double w = Math.Min(h, 1330) * (left ? 1.85 : 1.70);
+            double center = 960 + side * Mix(_halfWidth + 700, _halfWidth - (left ? 640 : 520), rise);
+            double curl = Step(.67, 1, rise);
+            const int cols = 28, rows = 29;
             int g = Grid(layer, _art.Wave, cols, rows);
             for (int j = 0; j < rows; j++)
             for (int i = 0; i < cols; i++)
             {
-                double x = Mix(from, to, i / (cols - 1.0)), u = (x - x0) / w, v = j / (rows - 1.0);
-                if (!front) u = 1 - u;
-                // The painted tail ends in the middle of the water, so it is bent down below the screen.
-                double y = top + v * h + h * .34 * Math.Pow(Math.Max(0, u - .55) / .45, 2) + side * (x - 960) * .10 * (1 - rise);
-                Node(g + j * cols + i, new V(x, y) + move, u, v, light);
+                double u = i / (cols - 1.0), v = j / (rows - 1.0);
+                double fold = Step(.36, .92, u);
+                double eddy = Math.Sin(v * 8 + side * 2 + 5 * t) + .42 * Math.Cos(17 * v + 3 * t + side);
+                double x = center + side * w * (.5 - u + curl * (.048 * eddy + .118 * (v - .5)) * fold);
+                double y = top + v * h + h * (.81 * fold * fold + .033 * Math.Sin(8 * u + 4 * t + side));
+                if (!left) y += h * .12 * Math.Sin(3.7 * u + .66) * curl;
+                V offset = move * (1 + (.28 * eddy - .36 * v) * fold);
+                Node(g + j * cols + i, new V(x, y) + offset, u, v, light * (1 - .27 * fold));
             }
         }
 
         // A single sheet keeps the mountains steady as the trough sinks under the star.
-        private void Water(double t, double open, double orbit, double press, double drive)
+        private void Water(double t, double open, double orbit, double press, double drive, V core, double radius)
         {
             double light = .78 + .20 * press - .28 * Range(-.32, -.20, .012, .148, t);
             light += .14 * Pulse(.049, .042, t) - .175 * Pulse(.173, .065, t);
@@ -476,8 +557,9 @@ namespace FlyingSwordTrail
             double w = h * _art.Bowl.PixelWidth / _art.Bowl.PixelHeight;
             double pan = orbit * Math.Min(370, w / 2 - _halfWidth - 22);
             double left = 960 - w / 2 + pan, top = Math.Max(Bottom + 25 - h, 540 - .53 * h - 155 * drive);
-            const int cols = 27, rows = 18;
-            int g = Grid(1, _art.Bowl, cols, rows);
+            const int cols = 91, rows = 55;
+            double enter = Step(PassTip, ClearSky, t + JadeContact);
+            int g = Grid(enter < 1 ? 7 : 1, _art.Bowl, cols, rows, enter);
             for (int j = 0; j < rows; j++)
             for (int i = 0; i < cols; i++)
             {
@@ -485,6 +567,9 @@ namespace FlyingSwordTrail
                 double wave = Step(.49, .69, v) * Step(1, .87, v) * Step(0, .15, u) * Step(1, .85, u);
                 double depth = wave * (1 - press) * Pulse(.51, .24, u);
                 V p = new V(left + u * w, top + v * h - 145 * depth);
+                V d = p - core;
+                double bend = Step(4.8, 1, d.Length / radius) * (1 - press);
+                p += (d * .24 + d.Perp * .10) * bend;
                 double flow = wave * .18 * Step(-.07, .56, t);
                 Node(g + j * cols + i, p, .51 + (u - .51) * (1 - flow), .85 + (v - .85) * (1 - flow), light);
             }
@@ -576,6 +661,7 @@ namespace FlyingSwordTrail
             {
                 Severed(t);
                 FollowThrough(t);
+                if (t < .14) Impact(new V(960, 996 + 710 * t), Step(.14, 0, t));
                 if (t < .4)
                 {
                     for (int sign = -1; sign <= 1; sign += 2)
@@ -596,44 +682,105 @@ namespace FlyingSwordTrail
             return pivot + turn * d.X + turn.Perp * d.Y + drift;
         }
 
+        // Each fault meets the back of the cut, its lip and the outer shell at different angles.
+        // Adjacent fragments share the same boundary until the fracture reaches them.
+        private static readonly double[] CoreFaults =
+        {
+            0, 0, 0,       .16, .13, .24,     .27, .33, .31,     .45, .41, .555,
+            .608, .51, .60, .67, .695, .71,   .856, .78, .91,    1, 1, 1
+        };
+
+        private static double FaultAngle(int j, int surface, int sign)
+        {
+            int index = 3 * j + surface;
+            return Pi * (sign < 0 ? CoreFaults[index] : 1 - CoreFaults[CoreFaults.Length - 1 - index]);
+        }
+
         // The two halves keep their momentum as the blade passes the camera.
         private void StarHalf(int layer, V cut, double radius, int sign, double spin, double age)
         {
-            double dt = age - Pierce, shear = Step(.081, .212, dt);
+            double dt = age - Pierce;
             V n = D(sign * spin), edge = n.Perp * radius, outward = n * (sign * radius);
             Glow(layer - 1, cut, 3.4 * radius, Gold, .63);
-            V rim = cut - edge, root = rim, split = cut + outward * .36 + edge * (sign * .18);
-            V fault = Mix(split, rim, .35);
-            for (int j = 1; j <= 7; j++)
+            double tilt = Step(-.081, .116, dt);
+            double exposed = (.38 + .08 * sign) * Math.Sin(1.74 * tilt);
+            int count = CoreFaults.Length / 3 - 1;
+            for (int j = 0; j < count; j++)
             {
                 double seed = 73 * sign + j;
-                double a = Pi * (j == 7 ? 7 : j + .7 * (Rnd(seed + .5) - .5)) / 7;
-                double x = Math.Sin(a);
-                V top = cut - edge * Math.Cos(a);
-                V end = top + outward * x;
-                V front = top + outward * (x * (.15 * Rnd(seed + .8) - .075));
-                V spur = Mix(split, end, .29 + .49 * Rnd(seed + .41)) + (end - rim) * (.55 * Rnd(seed + .82) - .26);
-                V drift = (end - split + edge * (1.3 * Rnd(seed + .7) - .65)) * shear * (.15 + 1.55 * Rnd(seed + .91));
-                V turn = D((Rnd(seed + .1) - .5) * shear * 8) * (1 - .29 * shear);
-                V pivot = (rim + end + split) / 3;
-                V tip = TurnChip(split, pivot, turn, drift);
-                V from = TurnChip(rim, pivot, turn, drift);
-                V to = TurnChip(end, pivot, turn, drift);
-                V heel = TurnChip(fault, pivot, turn, drift);
-                V chip = TurnChip(spur, pivot, turn, drift);
-                Quad(layer, _art.Relief, heel, from, to, chip, 1, 0);
-                Quad(layer, _art.Relief, heel, chip, tip, heel, 1, .12, .24, .13, .4, .39);
-                V slip = (front - split - outward * Rnd(seed)) * shear * (.32 + .86 * Rnd(seed + .5));
-                Quad(layer, _art.Relief, root + slip, front + slip, split + slip, root + slip, 1, 0);
-                Line(layer + 1, from, to, radius * .064, Pale, 1.34);
-                Line(layer + 1, root + slip, front + slip, radius * .059, Gold, 1.24);
-                if (j % 3 == 1)
+                double mid = .5 * (FaultAngle(j, 1, sign) + FaultAngle(j + 1, 1, sign));
+                V radial = outward * Math.Sin(mid) - edge * Math.Cos(mid);
+                V pivot = cut + radial * .56;
+                // Stagger the fracture and foreshorten each hot face as it rolls away.
+                double delay = .054 + .058 * Rnd(seed + .24);
+                double shear = Step(delay, delay + .104 + .047 * Rnd(seed + .43), dt);
+                double roll = shear * (1.38 + 2.08 * Rnd(seed + .5));
+                double opening = exposed * (.56 + .44 * Math.Cos(roll));
+                V drift = (radial + edge * (1.3 * Rnd(seed + .7) - .65)) * shear * (.43 + 1.34 * Rnd(seed + .91));
+                V turn = D((Rnd(seed + .1) - .5) * shear * 8) * (1 - .34 * shear);
+                V center = TurnChip(cut, pivot, turn, drift);
+                V width = turn * outward.X + turn.Perp * outward.Y;
+                V along = turn * edge.X + turn.Perp * edge.Y;
+                // The newly exposed side catches a band of amber light as the chip turns.
+                V depth = D(seed * 3.8 + spin) * (radius * .16 * shear);
+                int facet = shear > .01 ? Grid(layer, _art.Chunks, 17, 2) : -1;
+                int crust = Grid(layer, _art.Vortex, 9, 6);
+                int face = Grid(layer, _art.Chunks, 9, 6);
+                V rim = new V(), lip = new V(), back = new V();
+                for (int row = 0; row <= 5; row++)
                 {
-                    Bolt(layer + 1, tip, chip, 10, 2.2, 132 + 7 * j + sign, age, 1.22, Gold);
-                    Line(layer + 1, chip, to, radius * .022, Gold, 1.16);
+                    double f = row / 5.0;
+                    double rear = Mix(FaultAngle(j, 0, sign), FaultAngle(j + 1, 0, sign), f);
+                    double seam = Mix(FaultAngle(j, 1, sign), FaultAngle(j + 1, 1, sign), f);
+                    double shell = Mix(FaultAngle(j, 2, sign), FaultAngle(j + 1, 2, sign), f);
+                    V last = new V(), far = new V(), front = new V();
+                    for (int i = 0; i <= 16; i++)
+                    {
+                        double u = (i - 8) * .125;
+                        double angle = Mix(seam, u < 0 ? rear : shell, Math.Abs(u));
+                        angle += .052 * Math.Sin(angle) * Math.Sin(5 * angle + sign) * Math.Sin(3 * Pi * u);
+                        double x = Math.Sin(angle), y = -Math.Cos(angle);
+                        double rough = .018 * Math.Sin(17 * angle + sign) + .012 * Math.Sin(29 * angle);
+                        double local = 2 * u + 1;
+                        double reach = u < 0 ? opening * local : Mix(opening, 1, u);
+                        V p = center + along * y + width * (x * (reach + rough));
+                        if (facet >= 0 && row == 5)
+                        {
+                            double v = .18 + i * .007;
+                            Node(facet + i, p, .88, v, .53 - .32 * Math.Abs(u));
+                            Node(facet + 17 + i, p + depth, .90, v, .08);
+                        }
+                        if (i >= 8)
+                        {
+                            double z = Math.Sqrt(Math.Max(0, 1 - u * u)) * x;
+                            double light = .05 + .17 * (1 - z) + .46 * Pulse(.88, .108, u) * (.52 - .44 * y);
+                            Node(crust++, p, .29 + .26 * x * u, .45 + .24 * y, light);
+                        }
+                        if (i <= 8)
+                        {
+                            double r = Math.Sqrt(y * y + x * x * local * local);
+                            double vein = Math.Sin(12 * y + 2.9 * Math.Cos(local * 3)) * Math.Sin(8 * local + 3 * y);
+                            double heat = (.15 + (.61 + .27 * vein) * (1 - r) + .24 * Pulse(.78, .066, r)) * (1 - .38 * shear);
+                            Node(face++, p, .888 + .022 * local * x - .009 * y, .236 + .081 * y, heat);
+                        }
+                        if (row == 5 && j < count - 1 && i > 0)
+                        {
+                            double heat = .06 + .65 * shear + .28 * Rnd(seed + .22);
+                            Line(layer + 1, last, p, 1.35, i > 8 ? Amber : Gold, heat);
+                        }
+                        if (i == 0) far = p;
+                        if (i == 8) front = p;
+                        last = p;
+                    }
+                    if (row > 0)
+                    {
+                        Line(layer + 1, back, far, radius * .031, Pale, .77);
+                        Line(layer + 1, lip, front, radius * .068, Amber, .47);
+                        Line(layer + 1, lip, front, radius * .018, Gold, .97);
+                        Line(layer + 1, rim, last, radius * .029, Pale, .46 + .26 * Math.Cos(shell));
+                    }
+                    back = far; lip = front; rim = last;
                 }
-                Line(layer + 1, heel, chip, radius * .015, Gold, .18 + .91 * shear);
-                rim = end; root = front; fault = spur;
             }
             double scatter = Step(-.042, .235, dt);
             if (scatter < .001) return;
@@ -657,9 +804,9 @@ namespace FlyingSwordTrail
             if (t > .36) return;
             double dt = t - Marked, pull = Step(0, .20, dt);
             double width = Mix(930, 338, pull);
-            double travel = dt < 0 ? 1.04 + dt * 11 : 1.04 + dt * (19 + dt * (175 + 210 * dt));
+            double travel = dt < 0 ? 1.04 + dt * 11 : 1.04 + dt * (11 + dt * (245 + 165 * dt));
             double y = 540 + travel * width;
-            double x = 960 + _shakeX * .8;
+            double x = 960;
             double tail = y - width / BladeWidth;
             if (tail > Bottom + 360) return;
             double scale = width / 151;
@@ -716,19 +863,19 @@ namespace FlyingSwordTrail
             _plateX = 960 - _plateW * .5; _plateY = 540 - _plateH * .5;
         }
 
+        private void World(double zoom, double alpha, double light)
+        {
+            PlaceWorld(zoom);
+            Sprite(7, _art.Whole, new V(960, 540), _plateW, _plateH, 0, alpha, light);
+        }
+
         private void Severed(double t)
         {
-            PlaceWorld(1.12 + .42 * Step(.32, Marked, t));
             double dark = .82 + .18 * Step(.32, Marked, t);
             double swell = 1 + .14 * Math.Sin(Pi * Step(Marked, Rip, t));
-            for (int side = -1; side <= 1; side += 2)
-            {
-                double x0 = side < 0 ? _plateX : 960, x1 = side < 0 ? 960 : _plateX + _plateW, dy = 0;
-                Quad(9, _art.Whole, new V(x0, _plateY + dy), new V(x1, _plateY + dy), new V(x1, _plateY + _plateH + dy), new V(x0, _plateY + _plateH + dy),
-                    Step(.45, .29, t), dark, side < 0 ? 0 : .5, 0, side < 0 ? .5 : 1, 1);
-                Wall(10, 1, swell, Pierce - JadeContact + t, dark * .85, side, new V(0, dy));
-                Wall(11, -1, swell, Pierce - JadeContact + t, dark * .95, side, new V(0, dy));
-            }
+            World(1.12 + .42 * Step(.32, Marked, t), Step(.45, .29, t), dark);
+            Wall(10, 1, swell, Pierce - JadeContact + t, dark * .85);
+            Wall(11, -1, swell, Pierce - JadeContact + t, dark * .95);
             Seam(t, Step(.216, .242, t));
             double surge = Range(.18, .266, .275, .415, t);
             if (surge > 0)
@@ -745,6 +892,8 @@ namespace FlyingSwordTrail
         private void Seam(double t, double power)
         {
             double tip = Mix(Top - 40, Bottom + 40, Step(.22, .28, t)), flare = Pulse(Slip + .03, .045, t);
+            if (t > Rip)
+                tip = Mix(tip, Mix(923, 153, Step(.04, .56, t - Rip)), Step(0, .115, t - Rip));
             V a = new V(960, Top - 60), b = new V(960, tip);
             Line(70, a, b, 26 + 90 * flare, Gold, .55 * power);
             Line(70, a, b, 7 + 16 * flare, Pale, 1.3 * power);
@@ -760,16 +909,16 @@ namespace FlyingSwordTrail
         private void Recede(double t)
         {
             double s = t - Rip;
-            double u = Step(0, .61, s);
-            double height = 1 - Step(.08, .70, s);
             for (int side = -1; side <= 1; side += 2)
             {
-                V fall = new V(side * (360 * u + 570 * u * u), 270 * u * u);
-                Wall(10, 1, height, Pierce - JadeContact + t, .70 + .08 * u, side, fall);
-                Wall(11, -1, height, Pierce - JadeContact + t, .78 + .08 * u, side, fall);
+                bool left = side < 0;
+                double u = left ? Step(0, .54, s) : Step(.055, .71, s);
+                double height = 1 - (left ? Step(.074, .58, s) : Step(.13, .75, s));
+                V fall = new V(side * (360 * u + 570 * u * u), (left ? 365 : 204) * u * u);
+                Wall(side < 0 ? 11 : 10, side, height, Pierce - JadeContact + t, (side < 0 ? .78 : .70) + .08 * u, fall);
             }
             Erupt(s);
-            Seam(t, Step(.53, .03, s));
+            Seam(t, Step(.44, .014, s));
             double run = Step(.04, .56, s);
             V p = new V(960, Mix(923, 153, run));
             double heat = Range(0, .095, .43, .71, s);
@@ -780,26 +929,96 @@ namespace FlyingSwordTrail
 
         private void Erupt(double s)
         {
-            for (int i = 0; i < 12; i++)
+            // The high left wall sheds a plume first. The low right crest breaks downwind.
+            for (int i = 0; i < 11; i++)
             {
-                double dt = s - .025 * (i / 2), life = .42 + .30 * Rnd(i + 4.2);
-                if (dt <= 0 || dt > life) continue;
-                int side = i % 2 == 0 ? -1 : 1, k = (i / 2 + (side < 0 ? 1 : 2)) % 4;
-                double q = dt / life, size = (430 + 520 * Rnd(i + 2.2)) * (.30 + 1.1 * Math.Pow(q, .5));
-                // The jets are painted from the lower left to the upper right.
-                V root = new V(960 + side * 60 * q, Mix(660, 1130, (i / 2 + Rnd(i + 9.1)) / 6) + 520 * q * q), x = new V(side * size, 0), up = new V(0, -size * (1.2 - .5 * Rnd(i + 6)));
+                bool plume = i < 5;
+                int side = plume ? -1 : 1, index = plume ? i : i - 5;
+                double dt = s - (plume ? .025 * i : .065 + .031 * index) - .023 * Rnd(i + 11);
+                double life = (plume ? .39 : .38) + .17 * Rnd(i + 4.2);
+                if (dt <= 0 || dt >= life) continue;
+                double q = dt / life, lift = 4 * q * (1 - q);
+                double z = Rnd(i + 9.1), span = .72 + .48 * Rnd(i + 2.2);
+                double w = (plume ? 760 : 906) * span * Math.Sqrt(q);
+                double h = (plume ? 652 : 545) * span * lift;
+                double foot = 72 + 232 * z + 294 * q + (plume ? 18 : 93);
+                V origin = new V(960 + side * foot, 772 + 173 * z + 344 * q * q);
+                int k = (plume ? 2 * i + i / 2 : 1 + index * 3) % 4;
                 double u = k % 2 * .5, v = k / 2 * .5;
-                // Spread the jet foot along the lake and let the crest run ahead of the falling foam.
-                int g = Grid(34, _art.Spray, 7, 5, .58 * Step(1, .35, q) * Step(0, .055, q));
-                for (int row = 0; row <= 4; row++)
-                for (int col = 0; col <= 6; col++)
+                // The sunlit crest already carries white foam under the left jets.
+                double spray = plume ? .235 * Range(0, .16, .33, .82, q) : .47 * Range(0, .159, .46, .94, q);
+                const int cols = 11, rows = 9;
+                int g = Grid(34, _art.Mist, cols, rows, spray);
+                for (int row = 0; row < rows; row++)
+                for (int col = 0; col < cols; col++)
                 {
-                    double f = col / 6.0, h = 1 - row / 4.0;
-                    double bend = Math.Sin(Pi * f) * (.09 + .16 * q);
-                    V p = root + x * (f + .23 * q * h) + up * (h + bend - .24 * q * f * f);
-                    Node(g + row * 7 + col, p, u + .004 + f * .492, v + .496 - h * .492,
-                        .8 * Step(-.04, .34, f + .36 * h));
+                    double f = col / (cols - 1.0), a = 1 - row / (rows - 1.0);
+                    double drift = (plume ? .21 : .22) + .54 * q - .29 * a;
+                    double x = w * (f + drift * a) + 98 * a * lift;
+                    double arch = Math.Sin(Pi * f) * (plume ? .14 : .30) * lift;
+                    double y = h * (a + arch - .32 * q * f * f);
+                    if (plume) y -= 163 * a * Step(.32, .86, q);
+                    V p = origin + new V(side * x, -y);
+                    Node(g++, p, u + .004 + f * .492, v + .496 - a * .492, .84 * Step(.21, .79, f + a));
                 }
+            }
+            // A moving strip of white water anchors the jets to the surface.
+            for (int side = -1; side <= 1; side += 2)
+            {
+                double t = s - (side < 0 ? 0 : .07);
+                double foam = side < 0 ? .68 * Range(.02, .19, .32, .61, t) : Range(.02, .19, .38, .67, t);
+                if (foam <= 0) continue;
+                double slide = Step(0, .74, t);
+                double x = 960 + side * (271 + 687 * slide);
+                double y = 870 + 121 * slide + side * 46;
+                double height = side < 0 ? 415 * Range(0, .21, .255, .54, t) : 414 * Range(0, .24, .29, .69, t);
+                Sprite(32, _art.Ripples, new V(x, y), 570 + 1680 * t, 167 + 339 * t, .049 * side, .63 * foam);
+                const int cols = 29, rows = 16;
+                // Vertex light fades RGB only. The foam must not mask the lake at its edges.
+                int g = Grid(33, _art.Foam, cols, rows, .54 * foam);
+                for (int j = 0; j < rows; j++)
+                for (int i = 0; i < cols; i++)
+                {
+                    double u = i / (cols - 1.0), v = j / (rows - 1.0);
+                    double ripple = Math.Sin(u * 19 - 8 * t + side) + .57 * Math.Cos(34 * u + t * 13);
+                    double lift = (.34 + .56 * Math.Sin(Pi * u) + .11 * ripple) * height;
+                    V p = new V(x + side * (1180 * u - 365 + (1 - v) * (132 + 59 * ripple)),
+                        y + 148 + 71 * u + 25 * ripple - (1 - v) * (lift + 170));
+                    double wet = Range(.035, .34, .71, 1, u) * Range(.01, .19, .74, 1, v);
+                    // The receding sheet breaks into streaks that run back down the face.
+                    double wash = side < 0 ? Step(.15, .48, t) : 0;
+                    wet *= 1 - wash * (.45 + .29 * ripple);
+                    Node(g++, p, u * .76 + .23 * (1 - slide), v * (1 - .34 * wash), wet);
+                }
+            }
+
+            // The first return wave crosses the trough after the walls fall away.
+            for (int i = 0; i < 3; i++)
+            {
+                double t = s - .086 * i;
+                double foam = Range(.05, .22, .46, .78, t);
+                if (foam <= 0) continue;
+                double span = 422 + 2960 * t;
+                Sprite(31, _art.Ripples, new V(947 + 44 * i, 830 + 139 * t), span, span * .224,
+                    .016 * (i - 1), foam * (.34 - .062 * i));
+            }
+
+            // Detached drops keep travelling after the crests fold back into the trough.
+            for (int i = 0; i < 154; i++)
+            {
+                int side = (i & 1) == 0 ? -1 : 1;
+                double dt = s - Rnd(i + .31) * .19 - (side < 0 ? 0 : .061);
+                if (dt <= 0) continue;
+                double span = .72 + .53 * Rnd(i + .12);
+                double life = (side < 0 ? .55 : .41) * span;
+                if (dt >= life) continue;
+                double q = dt / life, h = 1360 * life * life * 4;
+                double x = side * (183 + 253 * Rnd(i + .95) + dt * (266 + 1230 * Rnd(i + .84)));
+                V p = new V(960 + x, 791 + 149 * Rnd(i + 2.3) - h * q * (1 - q));
+                V tail = new V(x * .014, (2 * q - 1) * 16);
+                double mist = Range(0, .16, .71, 1, q);
+                Line(35, p - tail, p, .55 + 1.42 * Rnd(i), Ice, mist * .44);
+                Glow(35, p, 2 + 7 * Rnd(i + .13), side < 0 ? White : Pale, mist * .67);
             }
         }
     }

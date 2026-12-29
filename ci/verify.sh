@@ -16,8 +16,8 @@ test -x "$bin"
 file "$bin"
 test "$(lipo -archs "$bin")" = "$machine"
 plutil -lint "$app/Contents/Info.plist"
-test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 1.0.8
-test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = 1.0.8
+test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 1.0.9
+test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = 1.0.9
 codesign --verify --strict --deep --verbose=2 "$app"
 (cd "$app/Contents" && find . -type f | sort | xargs shasum -a 256) > "$out/sha256.txt"
 "$bin" --self-test

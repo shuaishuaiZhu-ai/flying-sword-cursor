@@ -20,8 +20,8 @@ using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
 
-[assembly: AssemblyFileVersion("1.0.8.0")]
-[assembly: AssemblyInformationalVersion("1.0.8")]
+[assembly: AssemblyFileVersion("1.0.9.0")]
+[assembly: AssemblyInformationalVersion("1.0.9")]
 #endif
 
 namespace FlyingSwordTrail
@@ -2879,6 +2879,7 @@ namespace FlyingSwordTrail
         public TrailMode Mode = TrailMode.Smart;
         public TrailLengthPreset LengthPreset = TrailLengthPreset.Medium;
         public bool ClickRippleEnabled = true;
+        internal readonly HeavenSound Sound;
 
         private bool _leftDown, _rightDown;
         private double _lastSampleX = double.NaN, _lastSampleY = double.NaN;
@@ -2893,6 +2894,7 @@ namespace FlyingSwordTrail
         {
             ActiveTheme = Themes[DetectCurrentStyleKey()];
             Assets = new ArrayAssets(baseDir);
+            Sound = new HeavenSound(baseDir);
             Assets.WarmUp(_selectedFormation, ActiveTheme);
             RefreshTailOffset();
         }
@@ -3245,6 +3247,7 @@ namespace FlyingSwordTrail
                 _ripples.Clear();
                 CircleDetector.Reset();
                 ArrayEffect.IsActive = false;
+                Sound.Stop();
 #if !MAC
                 StopEscapeSampling();
 #endif
@@ -3288,6 +3291,7 @@ namespace FlyingSwordTrail
                     CircleDetector.Reset();
                 }
 
+                Sound.Update(ArrayEffect, now);
                 int removeCount = 0;
                 for (int i = 0; i < _samples.Count; i++)
                 {
@@ -3830,6 +3834,7 @@ namespace FlyingSwordTrail
                     _engine.LengthPreset = (TrailLengthPreset)ReadSetting(key, "TrailLength", 2, (int)_engine.LengthPreset);
                     ArrayFormation formation = (ArrayFormation)ReadSetting(key, "ArrayFormation", 3, (int)_engine.SelectedFormation);
                     if (formation != _engine.SelectedFormation) _engine.SelectedFormation = formation;
+                    _engine.Sound.Volume = ReadSetting(key, "HeavenVolume", 100, 0);
                     _engine.ClickRippleEnabled = ReadSetting(key, "ClickRipple", 1, 1) == 1;
                     _engine.CircleDetector.Enabled = ReadSetting(key, "CircleGesture", 1, 1) == 1;
                     _engine.CircleDetector.RequireCtrl = ReadSetting(key, "CircleNeedsCtrl", 1, 0) == 1;
@@ -3853,6 +3858,7 @@ namespace FlyingSwordTrail
                     key.SetValue("TrailMode", (int)_engine.Mode);
                     key.SetValue("TrailLength", (int)_engine.LengthPreset);
                     key.SetValue("ArrayFormation", (int)_engine.SelectedFormation);
+                    key.SetValue("HeavenVolume", _engine.Sound.Volume);
                     key.SetValue("ClickRipple", _engine.ClickRippleEnabled ? 1 : 0);
                     key.SetValue("CircleGesture", _engine.CircleDetector.Enabled ? 1 : 0);
                     key.SetValue("CircleNeedsCtrl", _engine.CircleDetector.RequireCtrl ? 1 : 0);
@@ -4089,6 +4095,16 @@ namespace FlyingSwordTrail
             miArray.DropDownItems.Add(_miArrCrown);
             _miArrMyriad.Click += delegate { _engine.SelectedFormation = ArrayFormation.MyriadSwords; SaveSettings(); UpdateMenuChecks(); };
             miArray.DropDownItems.Add(_miArrMyriad);
+            Forms.ToolStripMenuItem sound = new Forms.ToolStripMenuItem("一剑开天 · 音量");
+            foreach (int value in new[] { 0, 25, 50, 75, 100 })
+            {
+                int level = value;
+                Forms.ToolStripMenuItem choice = new Forms.ToolStripMenuItem(level == 0 ? "静音" : level + "%");
+                choice.Click += delegate { _engine.Sound.Volume = level; SaveSettings(); };
+                sound.DropDownOpening += delegate { choice.Checked = _engine.Sound.Volume == level; };
+                sound.DropDownItems.Add(choice);
+            }
+            miArray.DropDownItems.Add(sound);
             menu.Items.Add(miArray);
 
             menu.Items.Add(new Forms.ToolStripSeparator());
@@ -4465,6 +4481,7 @@ namespace FlyingSwordTrail
             if (_hookDispatcher != null) { _hookDispatcher.InvokeShutdown(); _hookDispatcher = null; }
             if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); _trayIcon = null; }
             for (int i = 0; i < _overlays.Count; i++) { try { _overlays[i].Close(); } catch { } }
+            if (_engine != null) _engine.Sound.Stop();
             base.OnExit(e);
         }
 #endif

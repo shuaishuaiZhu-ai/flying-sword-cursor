@@ -1,7 +1,7 @@
-name: Verify Windows and macOS packages for v1.0.8
+name: Verify Windows and macOS packages for v1.0.9
 on:
   push:
-    branches: [ci/check-108]
+    branches: [ci/check-109]
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: f12ed256e86b37cb9717fce756d6c1b44cb19ae2
+          ref: b982636155f33c68a037072fdbde216d877327ab
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
@@ -78,14 +78,14 @@ jobs:
       - shell: powershell
         run: |
           git rev-parse HEAD
-          git diff --exit-code f12ed256e86b37cb9717fce756d6c1b44cb19ae2 -- src mac effects cursors large build.ps1 FlyingSwordTrail.exe
+          git diff --exit-code b982636155f33c68a037072fdbde216d877327ab -- src mac effects cursors large build.ps1 FlyingSwordTrail.exe
           if ($LASTEXITCODE) { exit 1 }
           .\build.ps1 -SkipCursors
           if ($LASTEXITCODE) { exit 1 }
           Copy-Item FlyingSwordTrail.exe dist
           foreach ($exe in @("dist\FlyingSword.exe", "dist\FlyingSwordTrail.exe")) {
             $v = (Get-Item $exe).VersionInfo
-            if ($v.ProductVersion -ne '1.0.8' -or $v.FileVersion -ne '1.0.8.0') { throw "Unexpected version in $exe" }
+            if ($v.ProductVersion -ne '1.0.9' -or $v.FileVersion -ne '1.0.9.0') { throw "Unexpected version in $exe" }
           }
           Get-FileHash dist\*.exe | Format-List
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
@@ -163,7 +163,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: mac-x64
-          path: p108
+          path: p109
       - name: Fetch the released v1.0.6
         run: |
           mkdir p106

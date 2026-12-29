@@ -21,7 +21,7 @@ namespace FlyingSwordTrail
             public float[] Sections;        // Original Blender cross sections, sampled every 1/2048 of the sword length.
             // Light only: black is transparent.
             public BitmapSource Light, VortexGold, Rift, CrimsonWake, Thunder, Maw, Filigree, Spray, Impact, Pillar, Veil,
-                Wake, Crown, Ripples, HorizonGold, Cascade;
+                Wake, Foam, Mist, Crown, Ripples, HorizonGold, Cascade;
             // Shadow beneath the luminous veins.
             public BitmapSource FiligreeCut;
             public BitmapSource[] Upload;
@@ -53,6 +53,7 @@ namespace FlyingSwordTrail
                     Rift = Burn("rift", .35), CrimsonWake = Burn("rift", .35, true),
                     Thunder = Burn("thunder", .35), Maw = Burn("maw", .9),
                     Veil = Burn("veil", .5), Wake = Burn("wake", .8), Crown = Burn("crown", .8), Ripples = Burn("ripples", .5),
+                    Foam = Burn("wake", 0), Mist = Burn("spray", 0),
                     HorizonGold = Burn("horizon_gold", 0), Cascade = Burn("cascade", .5)
                 };
                 art.VortexFar = Shrink("vortex.jpg", 4);
@@ -71,7 +72,7 @@ namespace FlyingSwordTrail
                 art.FiligreeCut = Cut("filigree");
                 art.Upload = new[]
                 {
-                    art.Gust, art.Lake, art.Seaway, art.Light, art.Relief, art.Blade, art.Tear, art.Wake, art.Shore, art.Spray,
+                    art.Gust, art.Lake, art.Seaway, art.Light, art.Relief, art.Blade, art.Tear, art.Wake, art.Foam, art.Mist, art.Shore, art.Spray,
                     art.Impact, art.Veil, art.Crown, art.Ripples, art.Curtain, art.Ledge, art.HorizonGold,
                     art.Shreds, art.Cursor, art.Vortex, art.VortexFar, art.Vault, art.Shelf, art.Scud, art.VortexGold, art.Horizon, art.BladeNear,
                     art.BladeFar, art.Grip, art.Maw, art.Edict, art.Sancai, art.Rift, art.CrimsonWake, art.Thunder, art.Filigree, art.FiligreeCut, art.Pillar,
@@ -169,7 +170,7 @@ namespace FlyingSwordTrail
         // A picture on black becomes light. cover is how much of the background a full highlight hides.
         private BitmapSource Burn(string name, double cover, bool crimson = false)
         {
-            return Derive(name + (crimson ? "-crimson" : "-burn"), name, delegate(byte[] px, int i)
+            return Derive(name + (crimson ? "-crimson" : cover == 0 ? "-add" : "-burn"), name, delegate(byte[] px, int i)
             {
                 // JPEG noise in the black would add up to a visible box.
                 int b = Math.Max(0, px[i] - 5), g = Math.Max(0, px[i + 1] - 5), r = Math.Max(0, px[i + 2] - 5);

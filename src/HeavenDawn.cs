@@ -17,6 +17,30 @@ namespace FlyingSwordTrail
                 if (_halfHeight > 540)
                     SkyStrip(_art.DawnSky, Left, RightEdge, Top, 126, .88, .5, 0, RiftSkyV(126), 1, .64);
                 SkyLakePlate(0, 1, 1, 1, 0);
+                // The swell subsides before the sky opens back onto the desktop.
+                double lakeTime = age - Home;
+                double tide = Range(.16, .92, 2.77, 3.05, lakeTime);
+                if (tide > 0 && _halfHeight <= 540)
+                {
+                    const int cols = 54, rows = 108;
+                    int g = Grid(2, _art.Lake, cols, rows, tide);
+                    for (int j = 0; j < rows; j++)
+                    for (int i = 0; i < cols; i++)
+                    {
+                        double x = Mix(Left, RightEdge, i / (cols - 1.0));
+                        double y = j < 40 ? 705 * j / 40 : Mix(705, 1080, (j - 40.0) / (rows - 41));
+                        double wave = .006 * x + .135 * y - 3.72 * lakeTime;
+                        double swell = Range(705, 850, 1065, 1080, y);
+                        double u = x + swell * (5 * Math.Sin(wave) + 2 * Math.Cos(.017 * x - .23 * y + 5 * lakeTime));
+                        double v = y + swell * (1.66 * Math.Cos(wave) + 1.15 * Math.Sin(.27 * y + x * .009 - 4 * lakeTime));
+                        double cloud = Step(590, 158, y) * Step(480, 690, x);
+                        u += cloud * 63 * Math.Sin(.87 * lakeTime + .002 * y);
+                        v += cloud * 12 * Math.Sin(.007 * x - 1.64 * lakeTime) * Step(0, 136, y);
+                        double shadow = .5 + .5 * Math.Sin(.008 * x + .004 * y - 3.56 * lakeTime);
+                        double light = 1 - .19 * shadow * Step(780, 540, y) - .105 * swell * (.5 + .5 * Math.Sin(wave));
+                        Node(g++, new V(x, y), SkyRiftU(u), v / 1080, light);
+                    }
+                }
             }
             double wash = age - Pierce - Rip;
             if (wash > .09 && wash < 1.52) Backwash(wash);
@@ -199,9 +223,9 @@ namespace FlyingSwordTrail
         static double SkyBankEdge(int side, double y, double age, double breath)
         {
             double v = y / 1080;
-            double wind = SkyWind(4 + side * (1.4 - breath), 6 * v + age * .073);
+            double wind = SkyWind(4 + side * (1.4 - breath), 4.3 * v + age * .25);
             double bend = side < 0 ? Step(.025, .21, v) * .049 : 0;
-            return Math.Max(2, 1920 * breath * (.218 - .235 * v + .061 * (wind - .5) - bend));
+            return Math.Max(2, 1920 * breath * (.218 - .235 * v + .046 * (wind - .5) + .012 * Math.Sin(age * 1.5 + side * 2) - bend));
         }
 
         readonly double[] dawnEdge = new double[2 * (32 + 36 + 1)], dawnWidth = new double[2 * (32 + 36 + 1)];
@@ -233,7 +257,7 @@ namespace FlyingSwordTrail
                             * (.22 + .78 * Step(0, 224, z)) * (.83 + .3 * flash);
                         V lip = new V(960 + side * (edge + 9 * Math.Sin(first + i - 1 + side * age)), z);
                         Glow(6, lip, 168, Pale, warm * .09, 78);
-                        Glow(6, lip, 36, White, warm * (.152 + .136 * Rnd(first + i - 1 + side)), 54);
+                        Glow(6, lip, 98, Pale, warm * .052, 76);
                     }
                 }
 
@@ -303,7 +327,7 @@ namespace FlyingSwordTrail
                 for (int i = 0; i < 41; i++)
                 {
                     double u = (Rnd(i * 7) - .5) * 1.21;
-                    double x = 1.778 * u, length = 315 + 188 * Rnd(31 + i);
+                    double x = 1.778 * u + .09 * Math.Sin(age * 1.34 + 4 * u), length = 315 + 188 * Rnd(31 + i);
                     double ray = .33 + .67 * SkyNoise(21 * u + breath, 1.72 + .14 * age);
                     V p = sun + new V(x, 1) * (length * .55);
                     Glow(6, p, 18 + 62 * Rnd(i + 178), Pale, rise * sky * ray * (.126 - .036 * after),
@@ -319,6 +343,19 @@ namespace FlyingSwordTrail
                 for (int i = 0; i < 14; i++)
                     Glow(6, new V(487 + 76 * i, 598 + 42 * Math.Sin(i * 4 + age * .32)),
                         287, 0xffce66, day * .067, 103);
+            }
+            double wings = Range(.74, 1.14, 2.46, 3.01, age);
+            for (int i = 0; i < 7 && wings > .01; i++)
+            {
+                double size = 5 + 6 * Rnd(i + 5);
+                V body = new V(476 + age * 179 + 37 * i, 583 - 54 * age + 47 * Rnd(i + .7) + Math.Abs(i - 3) * 8);
+                double flap = Math.Sin(age * (8 + Rnd(i) * 4) + i * 2.3);
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    V shoulder = body + new V(.47 * side, -.18 - .36 * flap) * size;
+                    V tip = body + new V(side, -.71 * flap) * size;
+                    Quad(7, _art.Relief, body, shoulder, tip, shoulder + new V(0, .23 * size), .62 * wings, .14);
+                }
             }
             SkyGlitter(age, Step(.22, .13, reveal) * (1.09 - .24 * after));
         }
