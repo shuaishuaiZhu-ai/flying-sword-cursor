@@ -228,7 +228,7 @@ namespace FlyingSwordTrail
             double height = Math.Max(0, (SkyHigh - _sag - b.Tip.Y) / b.Axis.Y);
 
             Dim(0, 1);
-            double turn = Turn(c), dark = Along(Gloom, 2, 1, c);
+            double turn = Turn(c), dark = Math.Max(StormFloor, Along(Gloom, 2, 1, c));
             // The clouds part above the rising camera. The higher bank keeps its distance from the lens.
             double lift = 1710 * Range(31, 31.48, 31.92, 32.74, c);
             P3 eye = _eye;
@@ -340,7 +340,7 @@ namespace FlyingSwordTrail
             Peaks(20, height, .50 + .2 * strength + .18 * press, -260, .16 * fire + .30 * press);
             // Below the strip the same mist runs on into the dark.
             double y = h.Y + height * .70 - 1, v = .985;
-            if (y < Bottom)
+            if (_halfHeight <= 540 && y < Bottom)
             {
                 int g = Grid(20, _art.Horizon, 9, 3);
                 for (int j = 0; j < 3; j++)
